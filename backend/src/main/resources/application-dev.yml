@@ -1,0 +1,9 @@
+spring:
+  jpa:
+    show-sql: true
+
+logging:
+  level:
+    com.resumeiq: DEBUG
+    org.springframework.security: DEBUG
+    org.hibernate.SQL: DEBUG

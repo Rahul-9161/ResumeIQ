@@ -1,0 +1,18 @@
+spring:
+  datasource:
+    password: ${DB_PASSWORD}
+  jpa:
+    show-sql: false
+
+jwt:
+  secret: ${JWT_SECRET}
+
+ai-service:
+  api-key: ${AI_SERVICE_API_KEY}
+
+logging:
+  level:
+    com.resumeiq: INFO
+    org.springframework.security: WARN
+  pattern:
+    console: '{"timestamp":"%d{yyyy-MM-dd HH:mm:ss}","level":"%level","logger":"%logger{36}","message":"%msg"}%n'
