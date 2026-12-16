@@ -1,7 +1,9 @@
 """Tests for AtsScorer — scoring methodology and normalisation."""
 
+from app.schemas.analyze import AtsScoreDetail, PreferredSkillsDetail, SkillGapDetail
+from app.schemas.parse import JobParseResponse, ResumeParseResponse
 from app.services.ats_scorer import AtsScorer
-
+from app.services.recommendation_engine import RecommendationEngine
 
 PLAIN_TEXT = "I have experience in software development."
 STRUCTURED_RESUME = "\n".join(
@@ -187,5 +189,110 @@ class TestTotalScore:
         assert 0 <= res.format_score <= 100
         assert 0 <= res.keyword_match <= 100
         assert 0 <= res.section_score <= 100
+
+
+class TestPhase2FormattingAndSections:
+    def test_format_score_recognizes_pdf_cid_del_pua_and_unicode_bullets(self):
+        pdf_cid_resume = "\n".join(f"(cid:127) Built API {i}" for i in range(9)) + "\n" + "\n".join(
+            f"Context {i}" for i in range(12)
+        )
+        del_resume = "\n".join(f"\x7f Built API {i}" for i in range(9)) + "\n" + "\n".join(
+            f"Context {i}" for i in range(12)
+        )
+        unicode_resume = (
+            "● Point one\n"
+            "◦ Point two\n"
+            "▪ Point three\n"
+            "‣ Point four\n"
+            "\uf0b7 Point five\n"
+            "● Point six\n"
+            "◦ Point seven\n"
+            "▪ Point eight\n"
+            "‣ Point nine\n"
+            + "\n".join(f"Line {i}" for i in range(12))
+        )
+        assert AtsScorer._format_score(pdf_cid_resume) == 80
+        assert AtsScorer._format_score(del_resume) == 80
+        assert AtsScorer._format_score(unicode_resume) == 80
+
+    def test_section_completeness_ignores_prose_false_positives(self):
+        resume_with_summary_prose = "\n".join(
+            [
+                "Aarav Sharma",
+                "PROFESSIONAL SUMMARY",
+                "Computer Science undergraduate with hands-on experience building REST APIs and real project workflows.",
+                "EDUCATION",
+                "Bachelor of Technology | ABC Institute of Technology | 2022-2026",
+                "TECHNICAL SKILLS",
+                "Python, FastAPI, PostgreSQL",
+                "PROJECT EXPERIENCE",
+                "• Built ATS backend service",
+            ]
+        )
+        detected = AtsScorer.detected_standard_sections(resume_with_summary_prose)
+        assert "summary" in detected
+        assert "education" in detected
+        assert "skills" in detected
+        assert "projects" in detected
+        # "hands-on experience" in summary prose must not spoof an EXPERIENCE heading
+        assert "experience" not in detected
+        assert AtsScorer._section_completeness_score(resume_with_summary_prose) == 66
+
+    def test_section_completeness_detects_decorated_and_internship_headings(self):
+        decorated_resume = "\n".join(
+            [
+                "## Professional Summary",
+                "Backend engineer.",
+                "1. Technical Skills",
+                "Python, SQL",
+                "**Project Experience**",
+                "• Resume analyzer",
+                "INTERNSHIPS",
+                "Software Intern at Acme",
+                "## Education",
+                "B.Tech",
+            ]
+        )
+        detected = AtsScorer.detected_standard_sections(decorated_resume)
+        assert {"summary", "skills", "projects", "experience", "education"}.issubset(detected)
+
+    def test_recommendations_align_with_nine_bullets_and_detected_sections(self):
+        raw_resume = "\n".join(
+            [
+                "Aarav Sharma",
+                "PROFESSIONAL SUMMARY",
+                "Hands-on experience developing Python microservices.",
+                "EDUCATION",
+                "Bachelor of Technology, CSE",
+                "TECHNICAL SKILLS",
+                "Python, FastAPI, Docker",
+                "PROJECT EXPERIENCE",
+            ]
+            + [f"• Implemented feature module {i}" for i in range(9)]
+            + [f"Detail line {i}" for i in range(10)]
+        )
+        resume_obj = ResumeParseResponse(
+            full_name="Aarav Sharma",
+            summary="Hands-on experience developing Python microservices.",
+            skills=["Python", "FastAPI", "Docker"],
+            raw_text=raw_resume,
+        )
+        job_obj = JobParseResponse(required_skills=["Python"], preferred_skills=[])
+        ats = AtsScorer.score(raw_resume, "Python developer")
+        assert ats.format_score == 80
+
+        recs = RecommendationEngine.generate(
+            resume=resume_obj,
+            job=job_obj,
+            ats_score=ats,
+            semantic_score=75.0,
+            skill_gap=SkillGapDetail(matching=["Python"], missing=[], additional=["FastAPI"], match_rate=1.0),
+            preferred_skills=PreferredSkillsDetail(),
+        )
+        assert not any("bullet" in r.lower() for r in recs)
+        assert any("experience" in r.lower() and "missing standard section" in r.lower() for r in recs)
+        # Ensure ats_score and AtsScoreDetail stay imported and valid
+        assert isinstance(ats, AtsScoreDetail)
+
 
 

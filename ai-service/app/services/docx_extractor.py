@@ -19,10 +19,17 @@ logger = logging.getLogger(__name__)
 
 _WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _P_TAG = f"{_WORD_NS}p"
+_PPR_TAG = f"{_WORD_NS}pPr"
+_NUMPR_TAG = f"{_WORD_NS}numPr"
+_NUMID_TAG = f"{_WORD_NS}numId"
+_VAL_ATTR = f"{_WORD_NS}val"
 _T_TAG = f"{_WORD_NS}t"
 _TAB_TAG = f"{_WORD_NS}tab"
 _BR_TAG = f"{_WORD_NS}br"
 _MAX_PART_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB zip-bomb safety cap
+_EXISTING_LIST_PREFIX = (
+    "•", "-", "*", "●", "○", "◦", "▪", "▫", "‣", "∙", "⁃"
+)
 
 
 class DocxExtractor:
@@ -74,6 +81,20 @@ class DocxExtractor:
             return ""
 
     @staticmethod
+    def _is_list_paragraph(para: ET.Element) -> bool:
+        """Return True when OOXML paragraph carries active list numbering (`w:pPr/w:numPr`)."""
+        ppr = para.find(_PPR_TAG)
+        if ppr is None:
+            return False
+        num_pr = ppr.find(_NUMPR_TAG)
+        if num_pr is None:
+            return False
+        num_id = num_pr.find(_NUMID_TAG)
+        if num_id is not None and num_id.attrib.get(_VAL_ATTR) == "0":
+            return False
+        return True
+
+    @staticmethod
     def _extract_paragraphs(xml_bytes: bytes) -> list[str]:
         """Extract non-empty lines from OOXML paragraph (`w:p`) elements."""
         root = ET.fromstring(xml_bytes)
@@ -90,7 +111,11 @@ class DocxExtractor:
                     chunks.append("\n")
 
             text = "".join(chunks).strip()
-            if text:
-                lines.append(text)
+            if not text:
+                continue
+            if DocxExtractor._is_list_paragraph(para) and not text.startswith(_EXISTING_LIST_PREFIX):
+                if not (len(text) > 2 and text[0].isdigit() and text[1] in ".)"):
+                    text = f"• {text}"
+            lines.append(text)
 
         return lines

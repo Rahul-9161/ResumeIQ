@@ -100,3 +100,71 @@ class TestDocumentExtractorDispatch:
     def test_unsupported_type_raises_value_error(self):
         with pytest.raises(ValueError, match="Unsupported document file type"):
             DocumentExtractor.extract(b"123", FileType.UNKNOWN)
+
+
+class TestDocxListPreservation:
+    """Verify OOXML w:pPr/w:numPr list-item preservation in DocxExtractor."""
+
+    @staticmethod
+    def _build_ooxml_with_raw_paragraphs(raw_paragraphs_xml: str) -> bytes:
+        ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        doc_xml = (
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:document xmlns:w="{ns}"><w:body>{raw_paragraphs_xml}</w:body></w:document>'
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("word/document.xml", doc_xml)
+        return buf.getvalue()
+
+    def test_numpr_list_paragraphs_receive_bullet_prefix(self):
+        raw_xml = (
+            '<w:p><w:r><w:t>PROJECT EXPERIENCE</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+            '<w:r><w:t>Built FastAPI service</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+            '<w:r><w:t>Designed PostgreSQL schema</w:t></w:r></w:p>'
+        )
+        text = DocxExtractor.extract(self._build_ooxml_with_raw_paragraphs(raw_xml))
+        lines = text.splitlines()
+        assert lines[0] == "PROJECT EXPERIENCE"
+        assert lines[1] == "• Built FastAPI service"
+        assert lines[2] == "• Designed PostgreSQL schema"
+
+    def test_numid_zero_is_not_treated_as_list_item(self):
+        raw_xml = (
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr></w:pPr>'
+            '<w:r><w:t>Regular summary paragraph</w:t></w:r></w:p>'
+        )
+        text = DocxExtractor.extract(self._build_ooxml_with_raw_paragraphs(raw_xml))
+        assert text == "Regular summary paragraph"
+
+    def test_existing_bullet_or_numbered_prefix_is_not_duplicated(self):
+        raw_xml = (
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>'
+            '<w:r><w:t>1. Led backend migration</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>'
+            '<w:r><w:t>• Reduced latency by 30%</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>2024 release milestone</w:t></w:r></w:p>'
+        )
+        text = DocxExtractor.extract(self._build_ooxml_with_raw_paragraphs(raw_xml))
+        lines = text.splitlines()
+        assert lines[0] == "1. Led backend migration"
+        assert lines[1] == "• Reduced latency by 30%"
+        assert lines[2] == "2024 release milestone"
+
+    def test_nine_ooxml_list_items_receive_expected_format_credit(self):
+        from app.services.ats_scorer import AtsScorer
+
+        items = "".join(
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr>'
+            f'<w:r><w:t>Delivered backend feature {i}</w:t></w:r></w:p>'
+            for i in range(9)
+        )
+        extra = "".join(
+            f"<w:p><w:r><w:t>Context line {i}</w:t></w:r></w:p>" for i in range(12)
+        )
+        text = DocxExtractor.extract(self._build_ooxml_with_raw_paragraphs(items + extra))
+        assert AtsScorer._format_score(text) == 80
+

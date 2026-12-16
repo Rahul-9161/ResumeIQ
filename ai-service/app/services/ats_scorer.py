@@ -51,7 +51,34 @@ SECTION_HEADERS = [
     "objective",
     "projects",
 ]
-BULLET_RE = re.compile(r"^[\s]*[•\-\*\u2022]", re.MULTILINE)
+_SECTION_HEADING_PATTERNS: dict[str, re.Pattern[str]] = {
+    "experience": re.compile(
+        r"^(?:work\s+|professional\s+)?(?:experience|employment(?:\s+history)?|internships?(?:\s+experience)?)$",
+        re.IGNORECASE,
+    ),
+    "education": re.compile(
+        r"^(?:education(?:al)?(?:\s+background)?|academic\s+background|qualifications?)$",
+        re.IGNORECASE,
+    ),
+    "skills": re.compile(
+        r"^(?:(?:technical|soft|key)\s+skills?|skills?(?:\s+[&+]\s+technologies?)?|core\s+competenc(?:y|ies)|technical\s+(?:proficiencies|competencies)|expertise)$",
+        re.IGNORECASE,
+    ),
+    "summary": re.compile(
+        r"^(?:(?:professional\s+)?summary|profile|about(?:\s+me)?)$",
+        re.IGNORECASE,
+    ),
+    "objective": re.compile(r"^(?:career\s+)?objective$", re.IGNORECASE),
+    "projects": re.compile(
+        r"^(?:(?:personal|side|academic|key)\s+)?projects?(?:\s+(?:experience|[&+]\s+achievements?))?$",
+        re.IGNORECASE,
+    ),
+}
+_HEADING_PREFIX_RE = re.compile(r"^(?:#{1,6}\s+|\d+[.)]\s+|[•\-\*]\s+)+")
+BULLET_RE = re.compile(
+    r"^[ \t]*(?:\(cid:127\)|[\x7f\u2022\u25cf\u25cb\u25e6\u25aa\u25ab\u2023\u2219\u2043\uf0b7\uf0a7\uf0d8\uf076\uf0fc]|[-*](?![-*]))(?=\s*\S)",
+    re.MULTILINE,
+)
 
 
 class AtsScorer:
@@ -112,11 +139,46 @@ class AtsScorer:
         return min(int(len(matched) / len(job_words) * 100), 100)
 
     @staticmethod
+    def _clean_heading_line(line: str) -> str:
+        text = line.strip()
+        while True:
+            updated = _HEADING_PREFIX_RE.sub("", text).strip()
+            updated = updated.strip("*_`:~-– ").strip()
+            if updated == text:
+                return updated
+            text = updated
+
+    @staticmethod
+    def detected_standard_sections(resume: str) -> set[str]:
+        """Return canonical section names detected from resume headings."""
+        if not resume or not resume.strip():
+            return set()
+
+        detected: set[str] = set()
+        non_empty_lines = [ln.strip() for ln in resume.splitlines() if ln.strip()]
+
+        for line in non_empty_lines:
+            cleaned = AtsScorer._clean_heading_line(line)
+            if not cleaned or len(cleaned) > 60:
+                continue
+            for canonical, pattern in _SECTION_HEADING_PATTERNS.items():
+                if pattern.match(cleaned):
+                    detected.add(canonical)
+
+        # Preserve compact single-line keyword inputs like
+        # "experience education skills summary objective projects"
+        if not detected and len(non_empty_lines) == 1:
+            tokens = re.findall(r"[a-z]+", non_empty_lines[0].lower())
+            if tokens and all(tok in SECTION_HEADERS for tok in tokens):
+                detected.update(tokens)
+
+        return detected
+
+    @staticmethod
     def _section_completeness_score(resume: str) -> int:
-        """Return 0–100 based on how many standard sections are present."""
-        text_lower = resume.lower()
-        present = sum(1 for h in SECTION_HEADERS if h in text_lower)
-        return int(present / len(SECTION_HEADERS) * 100)
+        """Return 0–100 based on how many standard section headings are present."""
+        detected = AtsScorer.detected_standard_sections(resume)
+        return int(len(detected) / len(SECTION_HEADERS) * 100)
 
     @staticmethod
     def _format_score(resume: str) -> int:

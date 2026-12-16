@@ -1,7 +1,10 @@
 """Tests for ResumeParser — section extraction and no-fabrication guarantee."""
 
-from app.services.resume_parser import ResumeParser
+from unittest.mock import patch
 
+from app.services.ats_scorer import AtsScorer
+from app.services.pdf_extractor import PdfExtractor
+from app.services.resume_parser import ResumeParser
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -403,6 +406,172 @@ CERTIFICATIONS
         result = ResumeParser.parse(resume)
         assert "AWS Certified Solutions Architect" in result.certifications
         assert "CKA" in result.certifications
+
+
+class TestPhase2ResumeParsingImprovements:
+    def test_pdf_extractor_normalizes_cid_del_pua_and_unicode_bullets(self):
+        raw_extracted = (
+            "PROJECT EXPERIENCE\n"
+            "(cid:127) Built FastAPI backend service\n"
+            "\x7f Integrated PostgreSQL indexing\n"
+            "\uf0b7 Added Redis caching layer\n"
+            "● Deployed Docker containers\n"
+            "Regular sentence with (cid:127) inside should stay untouched"
+        )
+        with patch.object(PdfExtractor, "_extract_with_pdfplumber", return_value=raw_extracted):
+            cleaned = PdfExtractor.extract(b"%PDF-1.4 dummy")
+
+        lines = cleaned.splitlines()
+        assert lines[1] == "• Built FastAPI backend service"
+        assert lines[2] == "• Integrated PostgreSQL indexing"
+        assert lines[3] == "• Added Redis caching layer"
+        assert lines[4] == "• Deployed Docker containers"
+        assert lines[5] == "Regular sentence with (cid:127) inside should stay untouched"
+
+    def test_section_headers_and_soft_skills_isolation(self):
+        resume = """Priya Verma
+priya@example.com
+
+## 1. Professional Summary
+Backend engineer specializing in Python APIs.
+
+**2. Core Competencies**
+Python, FastAPI, PostgreSQL, Docker
+
+INTERNSHIPS
+Software Engineering Intern | DevCorp | May 2024 - Aug 2024
+• Implemented REST endpoints
+
+ACADEMIC PROJECTS
+Task Queue Engine
+• Built async worker queue with Redis
+
+SOFT SKILLS
+Communication, Leadership, Problem Solving
+
+CERTIFICATIONS
+• AWS Certified Developer
+
+ACHIEVEMENTS
+• Winner of National Hackathon 2024
+"""
+        result = ResumeParser.parse(resume)
+        assert result.full_name == "Priya Verma"
+        assert "Python" in result.skills
+        assert len(result.experience) == 1
+        assert result.experience[0].company == "DevCorp"
+        assert len(result.projects) == 1
+        assert result.projects[0].name == "Task Queue Engine"
+        assert result.certifications == ["AWS Certified Developer"]
+        assert "Communication, Leadership, Problem Solving" not in result.certifications
+
+    def test_education_full_degree_and_separated_institution_dates(self):
+        resume = """Aarav Sharma
+aarav@example.com
+
+EDUCATION
+Bachelor of Technology (B.Tech), Computer Science and Engineering
+ABC Institute of Technology | 2022–2026
+"""
+        result = ResumeParser.parse(resume)
+        assert len(result.education) == 1
+        edu = result.education[0]
+        assert edu.degree == "Bachelor of Technology (B.Tech), Computer Science and Engineering"
+        assert edu.institution == "ABC Institute of Technology"
+        assert edu.year == "2026"
+
+    def test_education_single_line_formats(self):
+        resume = """Neha Kapoor
+neha@example.com
+
+EDUCATION
+B.S. Computer Science | Stanford University | 2018-2022
+M.Tech in Data Science - IIT Delhi, 2024
+"""
+        result = ResumeParser.parse(resume)
+        assert len(result.education) == 2
+        assert result.education[0].degree == "B.S. Computer Science"
+        assert result.education[0].institution == "Stanford University"
+        assert result.education[0].year == "2022"
+        assert result.education[1].degree == "M.Tech in Data Science"
+        assert result.education[1].institution == "IIT Delhi"
+        assert result.education[1].year == "2024"
+
+    def test_wrapped_project_bullet_does_not_create_fake_project_title(self):
+        resume = """Aarav Sharma
+aarav@example.com
+
+PROJECT EXPERIENCE
+ResumeIQ ATS Analyzer
+(cid:127) Built REST API using FastAPI and PostgreSQL for multi-tenant
+  document parsing and skill extraction pipelines
+(cid:127) Implemented ONNX Runtime embedding matching
+
+Invoice Automation System
+● Automated PDF invoice parsing using Python
+"""
+        # Simulate canonical normalization already applied by PdfExtractor (and verify raw fallback too)
+        result = ResumeParser.parse(resume)
+        assert len(result.projects) == 2
+        assert [p.name for p in result.projects] == [
+            "ResumeIQ ATS Analyzer",
+            "Invoice Automation System",
+        ]
+        assert "PostgreSQL" in result.projects[0].technologies
+        assert "ONNX" in result.projects[0].technologies or "FastAPI" in result.projects[0].technologies
+
+    def test_synthetic_aarav_sharma_resume_pipeline(self):
+        raw_pdf_text = """Aarav Sharma
+aarav.sharma@example.com | +91-9876543210
+
+PROFESSIONAL SUMMARY
+Motivated Computer Science student with hands-on experience building Python backend services and REST APIs.
+
+EDUCATION
+Bachelor of Technology (B.Tech), Computer Science and Engineering
+ABC Institute of Technology | 2022–2026
+
+TECHNICAL SKILLS
+Python, FastAPI, Django, PostgreSQL, Docker, Git, REST APIs
+
+PROJECT EXPERIENCE
+ResumeIQ Backend
+(cid:127) Developed FastAPI endpoints for PDF and DOCX parsing
+(cid:127) Integrated PostgreSQL persistence and query optimization
+(cid:127) Containerized Python AI service using Docker
+
+Real-Time Chat Server
+(cid:127) Built WebSocket messaging broker with FastAPI
+(cid:127) Implemented JWT authentication and Redis pub/sub
+(cid:127) Wrote 40+ automated pytest unit tests
+
+E-Commerce Inventory API
+(cid:127) Designed CRUD microservice with Django and PostgreSQL
+(cid:127) Configured CI workflows with GitHub Actions
+(cid:127) Added structured logging and request validation
+
+SOFT SKILLS
+Communication, Teamwork, Time Management
+
+CERTIFICATIONS
+Postman API Fundamentals Student Expert
+"""
+        with patch.object(PdfExtractor, "_extract_with_pdfplumber", return_value=raw_pdf_text):
+            extracted = PdfExtractor.extract(b"%PDF-1.4 synthetic")
+
+        parsed = ResumeParser.parse(extracted)
+        ats = AtsScorer.score(extracted, "Python FastAPI PostgreSQL Docker backend developer")
+
+        assert parsed.full_name == "Aarav Sharma"
+        assert len(parsed.education) == 1
+        assert parsed.education[0].degree == "Bachelor of Technology (B.Tech), Computer Science and Engineering"
+        assert parsed.education[0].institution == "ABC Institute of Technology"
+        assert parsed.education[0].year == "2026"
+        assert len(parsed.projects) == 3
+        assert parsed.certifications == ["Postman API Fundamentals Student Expert"]
+        assert ats.format_score == 80
+        assert "experience" not in AtsScorer.detected_standard_sections(extracted)
+
 
 
 

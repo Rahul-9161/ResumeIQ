@@ -9,11 +9,10 @@ the extracted resume data and the parsed job requirements.
 """
 
 import logging
-from typing import List
 
 from app.schemas.analyze import AtsScoreDetail, PreferredSkillsDetail, SkillGapDetail
 from app.schemas.parse import JobParseResponse, ResumeParseResponse
-from app.services.ats_scorer import SECTION_HEADERS
+from app.services.ats_scorer import SECTION_HEADERS, AtsScorer
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +28,9 @@ class RecommendationEngine:
         semantic_score: float,
         skill_gap: SkillGapDetail,
         preferred_skills: PreferredSkillsDetail,
-    ) -> List[str]:
+    ) -> list[str]:
         """Produce prioritized improvement suggestions from actual score signals."""
-        recommendations: List[str] = []
+        recommendations: list[str] = []
 
         # 1. Missing required skills
         if skill_gap.missing:
@@ -70,9 +69,9 @@ class RecommendationEngine:
 
         # 5. Missing standard resume sections
         if ats_score.section_score < 80:
-            raw_lower = resume.raw_text.lower()
+            detected_sections = AtsScorer.detected_standard_sections(resume.raw_text)
             missing_sections = [
-                h.title() for h in SECTION_HEADERS if h not in raw_lower
+                h.title() for h in SECTION_HEADERS if h not in detected_sections
             ]
             if missing_sections:
                 recommendations.append(
