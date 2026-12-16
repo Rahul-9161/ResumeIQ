@@ -28,6 +28,7 @@ class RecommendationEngine:
         semantic_score: float,
         skill_gap: SkillGapDetail,
         preferred_skills: PreferredSkillsDetail,
+        job_text: str = "",
     ) -> list[str]:
         """Produce prioritized improvement suggestions from actual score signals."""
         recommendations: list[str] = []
@@ -55,10 +56,30 @@ class RecommendationEngine:
 
         # 3. ATS keyword coverage
         if ats_score.keyword_match < 60:
-            recommendations.append(
-                f"Keyword match is {ats_score.keyword_match}%. Align resume wording with exact "
-                f"technical and domain terms from the job description."
+            already_highlighted = set(skill_gap.missing[:5]) | set(
+                preferred_skills.missing[:4]
             )
+            missing_keywords = (
+                AtsScorer.missing_technical_keywords(
+                    resume.raw_text,
+                    job_text,
+                    exclude=already_highlighted,
+                    limit=5,
+                )
+                if job_text.strip()
+                else []
+            )
+            if missing_keywords:
+                recommendations.append(
+                    f"Keyword match is {ats_score.keyword_match}%. Where applicable to your "
+                    f"verified background, consider incorporating relevant JD terms such as: "
+                    f"{', '.join(missing_keywords)}."
+                )
+            else:
+                recommendations.append(
+                    f"Keyword match is {ats_score.keyword_match}%. Align resume wording with exact "
+                    f"technical and domain terms from the job description."
+                )
 
         # 4. Formatting & ATS readability
         if ats_score.format_score < 60:

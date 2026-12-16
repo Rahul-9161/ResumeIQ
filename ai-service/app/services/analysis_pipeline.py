@@ -10,13 +10,16 @@ Orchestrates:
 
 import asyncio
 import logging
-from typing import Optional
 
 from fastapi import HTTPException
 
 from app.core.executor import run_in_thread
 from app.core.file_validator import FileType
-from app.schemas.analyze import FullAnalysisResponse, PreferredSkillsDetail
+from app.schemas.analyze import (
+    FullAnalysisResponse,
+    PreferredSkillsDetail,
+    SkillGapDetail,
+)
 from app.services.ats_scorer import AtsScorer
 from app.services.document_extractor import DocumentExtractor
 from app.services.job_parser import JobParser
@@ -36,8 +39,8 @@ class AnalysisPipeline:
         file_bytes: bytes,
         file_type: FileType,
         job_description: str,
-        job_title: Optional[str] = None,
-        filename: Optional[str] = None,
+        job_title: str | None = None,
+        filename: str | None = None,
     ) -> FullAnalysisResponse:
         """
         Execute the full end-to-end analysis pipeline without blocking the event loop.
@@ -78,6 +81,23 @@ class AnalysisPipeline:
             ats_coro, semantic_coro, required_gap_coro, preferred_gap_coro
         )
 
+        # Exclude preferred job skills from additional resume skills so matched
+        # preferred skills are never duplicated across both categories.
+        preferred_keys = {
+            s.strip().lower() for s in parsed_job.preferred_skills if s.strip()
+        }
+        if preferred_keys:
+            required_gap = SkillGapDetail(
+                matching=required_gap.matching,
+                missing=required_gap.missing,
+                additional=[
+                    s
+                    for s in required_gap.additional
+                    if s.strip().lower() not in preferred_keys
+                ],
+                match_rate=required_gap.match_rate,
+            )
+
         # Preserve existing overall score methodology exactly:
         # 50% ATS total + 30% semantic similarity + 20% required skill match rate
         overall_score = round(
@@ -100,6 +120,7 @@ class AnalysisPipeline:
             semantic_score=semantic_score,
             skill_gap=required_gap,
             preferred_skills=preferred_detail,
+            job_text=job_description,
         )
 
         logger.info(

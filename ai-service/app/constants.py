@@ -8,7 +8,6 @@ Centralises:
 """
 
 import re
-from typing import List
 
 # ---------------------------------------------------------------------------
 # Skills taxonomy
@@ -44,16 +43,18 @@ SKILLS_TAXONOMY: dict[str, str] = {
     # Web / Frontend
     "react": "React",
     "react.js": "React",
+    "reactjs": "React",
     "angular": "Angular",
     "vue": "Vue",
     "vue.js": "Vue.js",
     "next.js": "Next.js",
+    "nextjs": "Next.js",
+    "next js": "Next.js",
     "nuxt.js": "Nuxt.js",
     "svelte": "Svelte",
     "html": "HTML",
     "css": "CSS",
     "sass": "Sass",
-    "less": "LESS",
     "tailwind": "Tailwind CSS",
     "tailwind css": "Tailwind CSS",
     "bootstrap": "Bootstrap",
@@ -73,6 +74,7 @@ SKILLS_TAXONOMY: dict[str, str] = {
     "express.js": "Express.js",
     "node.js": "Node.js",
     "nodejs": "Node.js",
+    "node js": "Node.js",
     "nestjs": "NestJS",
     "rails": "Rails",
     "laravel": "Laravel",
@@ -81,8 +83,11 @@ SKILLS_TAXONOMY: dict[str, str] = {
     "jpa": "JPA",
     "mybatis": "MyBatis",
     "graphene": "Graphene",
+    "sqlalchemy": "SQLAlchemy",
+    "pydantic": "Pydantic",
     # Databases
     "sql": "SQL",
+    "nosql": "NoSQL",
     "postgresql": "PostgreSQL",
     "postgres": "PostgreSQL",
     "mysql": "MySQL",
@@ -121,7 +126,6 @@ SKILLS_TAXONOMY: dict[str, str] = {
     "nginx": "Nginx",
     "apache": "Apache",
     "serverless": "Serverless",
-    "lambda": "Lambda",
     "s3": "S3",
     # ML / AI
     "machine learning": "Machine Learning",
@@ -133,6 +137,7 @@ SKILLS_TAXONOMY: dict[str, str] = {
     "pytorch": "PyTorch",
     "keras": "Keras",
     "scikit-learn": "scikit-learn",
+    "scikit learn": "scikit-learn",
     "sklearn": "scikit-learn",
     "hugging face": "Hugging Face",
     "transformers": "Transformers",
@@ -159,19 +164,24 @@ SKILLS_TAXONOMY: dict[str, str] = {
     "redis streams": "Redis Streams",
     # Architecture / Patterns
     "microservices": "Microservices",
-    "rest": "REST",
+    "microservice": "Microservices",
+    "restful api": "REST API",
+    "restful apis": "REST API",
+    "rest apis": "REST API",
     "rest api": "REST API",
+    "apis": "API",
     "api": "API",
     "grpc": "gRPC",
     "websocket": "WebSocket",
     "event-driven": "Event-Driven",
     "ci/cd": "CI/CD",
+    "cicd": "CI/CD",
+    "ci cd": "CI/CD",
     "devops": "DevOps",
     "agile": "Agile",
     "scrum": "Scrum",
     "tdd": "TDD",
     "bdd": "BDD",
-    "solid": "SOLID",
     "design patterns": "Design Patterns",
     # Tools / Misc
     "git": "Git",
@@ -183,7 +193,7 @@ SKILLS_TAXONOMY: dict[str, str] = {
     "postman": "Postman",
     "swagger": "Swagger",
     "openapi": "OpenAPI",
-    "web": "Web",
+    "pytest": "Pytest",
     "jwt": "JWT",
     "oauth": "OAuth",
     "oauth2": "OAuth2",
@@ -199,22 +209,90 @@ SKILLS_TAXONOMY: dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Special-cased skills that require exact/case-sensitive matching.
+# Context-guarded & special-cased skills (case-sensitive or contextual).
 # Each entry is (compiled_regex, canonical_name).
 # ORDER MATTERS: longer / more specific patterns must come first.
 # ---------------------------------------------------------------------------
 _SPECIAL_SKILLS: list[tuple[re.Pattern[str], str]] = [
-    # Must be before bare "C" / bare "C" checks
-    (re.compile(r"\bC\+\+"), "C++"),
-    (re.compile(r"\bC#"), "C#"),
-    (re.compile(r"\.NET\b"), ".NET"),
-    # "Go" – capital G only; avoids "go ahead", "going", etc.
-    (re.compile(r"\bGo\b"), "Go"),
-    # "R" – capital R only as a standalone word; avoids "are", "or", etc.
-    (re.compile(r"\bR\b"), "R"),
-    # Bare "C" – after C++ / C# so we don't double-match
-    (re.compile(r"\bC\b(?![+#])"), "C"),
+    # Case-insensitive unambiguous C++ / C# patterns (run before bare "C")
+    (re.compile(r"\bc\+\+(?:\d{2})?(?!\w)", re.IGNORECASE), "C++"),
+    (re.compile(r"\bc#(?!\w)", re.IGNORECASE), "C#"),
+    # .NET (case-sensitive to avoid matching domains like example.net;
+    # ASP.NET from SKILLS_TAXONOMY masks ASP.NET spans beforehand)
+    (re.compile(r"(?<![A-Za-z0-9\-/])\.NET\b"), ".NET"),
+    # Context-guarded ambiguous terms
+    (re.compile(r"\bRESTful\b", re.IGNORECASE), "REST"),
+    (
+        re.compile(
+            r"\bREST\b|(?i:\bREST\s+(?:architecture|endpoints?|services?|clients?|principles?|interface)\b)"
+        ),
+        "REST",
+    ),
+    (
+        re.compile(
+            r"\b(LESS)\b|(?i:\bCSS\b.{0,20}\b(LESS)\b|\b(LESS)\s+CSS\b|\bSass\s*[/,&]\s*(Less)\b|\b(Less)\s*[/,&]\s*Sass\b|\b(Less\.js)\b)"
+        ),
+        "LESS",
+    ),
+    (
+        re.compile(r"\bSOLID\b|(?i:\bsolid\s+(?:design\s+)?principles?\b)"),
+        "SOLID",
+    ),
+    (
+        re.compile(
+            r"(?i:\bAWS\s+(Lambda)\b)|\b(Lambda)\b(?![ \t]+(?i:expression|expressions|calculus|operator|syntax)\b)"
+        ),
+        "Lambda",
+    ),
+    # Web only in explicit technical/list contexts (not prose like "web app")
+    (
+        re.compile(r"(?:(?<=^)|(?<=[:,/|•\n]))[ \t]*Web(?=[ \t]*(?:[,/|]|$|\n))"),
+        "Web",
+    ),
+    # "Go" / "Golang" — rejects English verb phrases like "Go above and beyond"
+    (re.compile(r"\bGolang\b", re.IGNORECASE), "Go"),
+    (
+        re.compile(
+            r"\bGo\b(?![ \t\-]+(?:above|ahead|around|away|back|before|beyond|down|far|"
+            r"for|forward|getter|green|here|in|into|live|long|now|off|on|out|over|"
+            r"slow|solo|there|through|to|together|towards?|under|up|wrong)\b)"
+        ),
+        "Go",
+    ),
+    # "R" — rejects R&D, keyboard shortcuts (Ctrl+R), R-squared
+    (
+        re.compile(
+            r"(?<![\w+&])\bR\b(?!\s*&\s*D\b)"
+            r"(?![ \t]*[-–][ \t]*(?:squared|value|rated)\b)"
+        ),
+        "R",
+    ),
+    # Bare "C" — rejects hyphenated names (Objective-C, USB-C, C-suite), C++/C#
+    (
+        re.compile(r"(?<![\w+&-])\bC\b(?![+#-])"),
+        "C",
+    ),
 ]
+
+_NON_SKILL_C_PREFIX_RE = re.compile(
+    r"(?:\b(?:series|section|grade|plan|option|track|schedule|vitamin|exhibit|"
+    r"appendix|part|class|phase|category|type|tier|level)|ctrl\+|alt\+)\s+$",
+    re.IGNORECASE,
+)
+_LAMBDA_PROSE_PREFIX_RE = re.compile(
+    r"\b(?:python|java|c\+\+|anonymous)\s+$",
+    re.IGNORECASE,
+)
+_INITIAL_FIRST_NAME_RE = re.compile(r"\b[A-Z][a-z]{1,20}[ \t]+$")
+_INITIAL_LAST_NAME_RE = re.compile(r"\.[ \t]+[A-Z][a-z]{1,20}\b")
+
+
+def _is_person_initial(text: str, start: int, end: int) -> bool:
+    """Return True when single letter at [start:end] is a middle initial like 'John R. Smith'."""
+    return bool(
+        _INITIAL_FIRST_NAME_RE.search(text[:start])
+        and _INITIAL_LAST_NAME_RE.match(text[end:])
+    )
 
 # ---------------------------------------------------------------------------
 # Stopwords excluded from ATS keyword matching.
@@ -228,71 +306,127 @@ STOPWORDS: frozenset[str] = frozenset(
         "not", "but", "can", "its", "our", "your", "their", "who", "what",
         "when", "where", "how", "all", "any", "both", "each", "few",
         "more", "most", "other", "some", "such", "than", "too", "very",
-        "just", "also", "into", "over", "then", "here", "there",
+        "just", "also", "into", "over", "then", "here", "there", "about",
+        "above", "below", "across", "within", "without", "between", "through",
+        "during", "around", "including", "related", "various", "multiple",
         # Generic resume / JD words that carry no skill signal
-        "work", "team", "able", "good", "well", "best", "high", "new",
-        "use", "used", "using", "build", "built", "make", "made",
-        "help", "need", "want", "must", "should", "would", "could",
-        "may", "might", "shall", "own", "set", "per", "etc", "via",
-        "plus", "pro", "max", "min", "day", "year", "time", "type",
-        "fast", "easy", "real", "true", "false", "open", "close",
-        "large", "small", "big", "long", "short", "strong", "right",
-        "left", "back", "top", "end", "key", "base", "data",
-        # Soft-skills / generic verbs (not technical)
+        "work", "working", "works", "worked", "team", "teams", "able", "good",
+        "well", "best", "high", "new", "use", "used", "using", "build", "built",
+        "building", "make", "made", "help", "helping", "need", "want", "must",
+        "should", "would", "could", "may", "might", "shall", "own", "set",
+        "per", "etc", "via", "plus", "pro", "max", "min", "day", "days",
+        "year", "years", "month", "months", "time", "type", "fast", "easy",
+        "real", "true", "false", "open", "close", "large", "small", "big",
+        "long", "short", "strong", "right", "left", "back", "top", "end",
+        "key", "base", "data", "ensure", "ensuring", "excellent", "written",
+        "verbal", "proven", "demonstrated", "motivated", "enthusiast",
+        "familiar", "proficient", "ideal", "ideally", "equivalent",
+        # Soft-skills / generic verbs & HR boilerplate (not technical)
         "skills", "skill", "experience", "knowledge", "ability",
         "familiarity", "understanding", "exposure", "background",
         "degree", "bachelor", "master", "university", "college",
-        "company", "position", "role", "job", "candidate", "looking",
-        "join", "hire", "offer", "salary", "benefit", "location",
-        "remote", "onsite", "hybrid",
+        "company", "companies", "position", "positions", "role", "roles",
+        "job", "jobs", "candidate", "candidates", "looking", "seeking",
+        "join", "hire", "hiring", "offer", "salary", "benefit", "benefits",
+        "location", "remote", "onsite", "hybrid", "required", "requirement",
+        "requirements", "preferred", "qualification", "qualifications",
+        "responsibility", "responsibilities", "duty", "duties", "overview",
+        "summary", "description", "bonus", "opportunity", "opportunities",
+        "equal", "employer", "apply", "minimum", "communication",
+        "problem", "solving", "teamwork", "adaptability", "hands",
     }
 )
+
+
+def _compile_taxonomy_pattern(key: str) -> re.Pattern[str]:
+    """Compile a boundary-aware case-insensitive pattern for a taxonomy key."""
+    if " " in key:
+        body = r"\s+".join(re.escape(part) for part in key.split())
+    else:
+        body = re.escape(key)
+    return re.compile(rf"\b{body}\b")
+
+
+_COMPILED_TAXONOMY: list[tuple[str, re.Pattern[str], str]] = [
+    (key, _compile_taxonomy_pattern(key), SKILLS_TAXONOMY[key])
+    for key in sorted(SKILLS_TAXONOMY.keys(), key=len, reverse=True)
+]
+
+
+def _mask_span(chars: list[str], start: int, end: int) -> None:
+    """Replace matched span indices with spaces to prevent overlapping sub-matches."""
+    for idx in range(start, end):
+        if chars[idx] != "\n":
+            chars[idx] = " "
+
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-def extract_skills(text: str) -> List[str]:
+def extract_skills(text: str) -> list[str]:
     """
-    Extract known technical skills from *text* using a two-phase approach.
+    Extract known technical skills from *text* using occurrence-aware span masking.
 
-    Phase 1 – case-sensitive special patterns:
-        Handles ambiguous single/short tokens (C, C++, C#, .NET, Go, R)
-        that cannot be detected reliably with case-insensitive word boundaries.
-
-    Phase 2 – case-insensitive word-boundary matching:
-        Multi-word skills first (e.g. "Spring Boot") then single-word skills,
-        to avoid a single-word match shadowing its multi-word variant.
+    Order of precedence:
+      1. Multi-word and longer compound taxonomy keys (longest-first with word
+         boundaries) mask matched spans so shorter constituent tokens (e.g.
+         "REST" / "API" inside "REST API") are not emitted from the same span,
+         while separate standalone occurrences remain detectable.
+      2. Context-guarded and case-sensitive special patterns (C++, C#, .NET,
+         ambiguous short/English-word tokens like LESS, REST, SOLID, Lambda,
+         Web, Go, R, C) inspect remaining unmasked spans.
 
     Returns a *sorted*, *deduplicated* list of canonical display names.
     """
+    if not text or not text.strip():
+        return []
+
     found: set[str] = set()
+    orig_chars = list(text)
+    lower_chars = list(text.lower())
 
-    # --- Phase 1: special-case exact patterns (applied to original text) ---
+    def _apply_taxonomy(min_len: int, max_len: int | None = None) -> None:
+        masked_lower = "".join(lower_chars)
+        for key, pattern, canonical in _COMPILED_TAXONOMY:
+            if len(key) < min_len or (max_len is not None and len(key) > max_len):
+                continue
+            for match in pattern.finditer(masked_lower):
+                found.add(canonical)
+                _mask_span(orig_chars, match.start(), match.end())
+                _mask_span(lower_chars, match.start(), match.end())
+                masked_lower = "".join(lower_chars)
+
+    # Multi-word & longer compound tokens (>= 5 chars, including ASP.NET, Spring Boot,
+    # REST API, Express.js, GitHub Actions, Tailwind CSS) claim their spans first.
+    _apply_taxonomy(min_len=5)
+
+    # Special/contextual patterns inspect remaining spans cleanly (.NET after ASP.NET,
+    # C++/C# before C, Go/R/C/LESS/REST/SOLID/Lambda/Web with context guards).
+    masked_orig = "".join(orig_chars)
     for pattern, canonical in _SPECIAL_SKILLS:
-        if pattern.search(text):
+        for match in pattern.finditer(masked_orig):
+            if canonical in {"C", "R"} and _is_person_initial(
+                text, match.start(), match.end()
+            ):
+                continue
+            if canonical == "C" and _NON_SKILL_C_PREFIX_RE.search(text[: match.start()]):
+                continue
+            if canonical == "Lambda" and _LAMBDA_PROSE_PREFIX_RE.search(text[: match.start()]):
+                continue
             found.add(canonical)
+            # If the regex captured a sub-group (e.g. Lambda after 'AWS '), mask only the
+            # target skill group so the leading prefix ('AWS') remains extractable.
+            span_group = next(
+                (g for g in range(1, (match.lastindex or 0) + 1) if match.group(g) is not None),
+                0,
+            )
+            _mask_span(orig_chars, match.start(span_group), match.end(span_group))
+            _mask_span(lower_chars, match.start(span_group), match.end(span_group))
+            masked_orig = "".join(orig_chars)
 
-    # --- Phase 2: taxonomy lookup on lower-cased text ---
-    text_lower = text.lower()
-
-    # Sort keys by descending length so multi-word keys are matched first
-    keys_by_len = sorted(SKILLS_TAXONOMY.keys(), key=len, reverse=True)
-
-    for key in keys_by_len:
-        canonical = SKILLS_TAXONOMY[key]
-        if canonical in found:
-            # Already captured (possibly from Phase 1 or a longer match)
-            continue
-        # Use word-boundary matching for single-word keys; substring for multi-word
-        if " " in key:
-            if key in text_lower:
-                found.add(canonical)
-        else:
-            # \b word-boundary; re.escape handles dots in keys like "node.js"
-            pattern = r"\b" + re.escape(key) + r"\b"
-            if re.search(pattern, text_lower):
-                found.add(canonical)
+    # Short remaining taxonomy keys (< 5 chars: e.g. Git, SQL, AWS, API, CSS, Vue)
+    _apply_taxonomy(min_len=1, max_len=4)
 
     return sorted(found)
 
@@ -322,13 +456,13 @@ CERT_RE = re.compile(
 )
 
 
-def extract_certifications(text: str) -> List[str]:
+def extract_certifications(text: str) -> list[str]:
     """Extract and deduplicate known certification names preserving order."""
     if not text or not text.strip():
         return []
     found = CERT_RE.findall(text)
     seen: set[str] = set()
-    result: List[str] = []
+    result: list[str] = []
     for cert in found:
         cleaned = re.sub(r"\s+", " ", cert).strip(" .,:;")
         if cleaned and cleaned.lower() not in seen:

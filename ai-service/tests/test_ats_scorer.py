@@ -295,4 +295,74 @@ class TestPhase2FormattingAndSections:
         assert isinstance(ats, AtsScoreDetail)
 
 
+class TestPhase3KeywordMatchingAndRecommendations:
+    def test_punctuated_and_dotted_technical_tokens_preserved(self):
+        jd = "CI/CD, C++, C#, .NET, Node.js"
+        resume = "Production stack: c++, c#, .NET, NodeJS, and cicd"
+        assert AtsScorer._keyword_match_score(resume, jd) == 100
+
+    def test_singular_plural_normalization_for_technical_terms(self):
+        jd = "REST API, Microservice, and Database pipelines"
+        resume = "Built REST APIs, Microservices, and Databases pipeline"
+        assert AtsScorer._keyword_match_score(resume, jd) == 100
+
+    def test_technical_plural_stems_and_domain_guards(self):
+        # example.net must never match .NET
+        assert AtsScorer._keyword_match_score("Visit example.net today", "Requires .NET") == 0
+        # Repeated resume keyword must not inflate score against multiple distinct JD terms
+        assert AtsScorer._keyword_match_score(
+            "Python " * 50,
+            "Python Django PostgreSQL Docker",
+        ) == 25
+
+    def test_missing_technical_keywords_and_actionable_recommendations(self):
+        resume_text = "Python FastAPI PostgreSQL developer with SQLAlchemy experience."
+        jd_text = (
+            "Required: Python, FastAPI, PostgreSQL, Docker, Kubernetes, Redis, CI/CD.\n"
+            "Preferred: Terraform"
+        )
+        missing_kw = AtsScorer.missing_technical_keywords(
+            resume_text,
+            jd_text,
+            exclude={"Docker", "Kubernetes"},
+            limit=5,
+        )
+        assert "Python" not in missing_kw
+        assert "Docker" not in missing_kw
+        assert "Kubernetes" not in missing_kw
+        assert "Redis" in missing_kw or "CI/CD" in missing_kw
+
+        ats = AtsScorer.score(resume_text, jd_text)
+        recs = RecommendationEngine.generate(
+            resume=ResumeParseResponse(
+                skills=["Python", "FastAPI", "PostgreSQL", "SQLAlchemy"],
+                raw_text=resume_text,
+            ),
+            job=JobParseResponse(
+                required_skills=["Python", "FastAPI", "PostgreSQL", "Docker", "Kubernetes", "Redis"],
+                preferred_skills=["Terraform"],
+            ),
+            ats_score=ats,
+            semantic_score=70.0,
+            skill_gap=SkillGapDetail(
+                matching=["FastAPI", "PostgreSQL", "Python"],
+                missing=["Docker", "Kubernetes", "Redis"],
+                additional=["SQLAlchemy"],
+                match_rate=0.5,
+            ),
+            preferred_skills=PreferredSkillsDetail(
+                preferred_skills=["Terraform"],
+                matching=[],
+                missing=["Terraform"],
+            ),
+            job_text=jd_text,
+        )
+        keyword_rec = next(r for r in recs if r.startswith("Keyword match is"))
+        assert "CI/CD" in keyword_rec
+        # Missing required/preferred skills already shown in recs 1/2 are not repeated
+        assert "Docker" not in keyword_rec
+        assert "Terraform" not in keyword_rec
+
+
+
 

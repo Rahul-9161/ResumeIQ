@@ -2,7 +2,6 @@
 
 from app.constants import STOPWORDS, extract_skills
 
-
 # ---------------------------------------------------------------------------
 # Canonical casing
 # ---------------------------------------------------------------------------
@@ -146,4 +145,83 @@ class TestEdgeCases:
     def test_returns_sorted(self):
         result = extract_skills("docker python java aws kubernetes")
         assert result == sorted(result)
+
+
+class TestPhase3SkillExtractionPrecision:
+    def test_compound_skills_do_not_double_emit_constituents(self):
+        assert extract_skills("REST API development") == ["REST API"]
+        assert extract_skills("Spring Boot applications") == ["Spring Boot"]
+        assert extract_skills("Express.js backend") == ["Express.js"]
+        assert extract_skills("ASP.NET development") == ["ASP.NET"]
+        assert extract_skills("GitHub Actions workflow") == ["GitHub Actions"]
+        assert extract_skills("Redis Streams") == ["Redis Streams"]
+        assert extract_skills("Vue.js application") == ["Vue.js"]
+        assert extract_skills("Styled with Tailwind CSS") == ["Tailwind CSS"]
+
+    def test_standalone_constituents_still_detected_separately(self):
+        result = extract_skills(
+            "REST API development, REST architecture, API integration"
+        )
+        assert result == ["API", "REST", "REST API"]
+
+        spring_mix = extract_skills("Spring Boot microservices and Spring core")
+        assert spring_mix == ["Microservices", "Spring", "Spring Boot"]
+
+        dotnet_mix = extract_skills("ASP.NET and .NET Core migration")
+        assert dotnet_mix == [".NET", "ASP.NET"]
+
+    def test_ambiguous_english_prose_false_positives_rejected(self):
+        prose = (
+            "Go above and beyond with a solid foundation in Objective-C and R&D. "
+            "Built web applications in less than 10 milliseconds for the rest of the "
+            "pipeline using Python lambda expressions."
+        )
+        extracted = extract_skills(prose)
+        for false_positive in ("LESS", "REST", "Web", "Lambda", "SOLID", "Go", "R", "C"):
+            assert false_positive not in extracted, (
+                f"Unexpected false positive {false_positive!r} in {extracted}"
+            )
+        assert "Python" in extracted
+
+    def test_genuine_special_and_lowercase_skills_preserved(self):
+        text = (
+            "Languages: c++, c#, Golang, R, C. "
+            "Cloud & Practices: AWS Lambda, CSS, LESS, SOLID principles, "
+            "GitHub, WebSockets."
+        )
+        extracted = extract_skills(text)
+        for expected in ("C++", "C#", "Go", "R", "C", "AWS", "Lambda", "CSS", "LESS", "SOLID"):
+            assert expected in extracted, f"Expected {expected!r} in {extracted}"
+
+    def test_word_boundary_blocks_partial_substrings(self):
+        assert extract_skills("forrest apiary unrest solidifying") == []
+        assert ".NET" not in extract_skills("Visit api.company.net for details")
+
+    def test_aliases_plurals_and_deduplication(self):
+        text = (
+            "ReactJS, NextJS, Node JS, Scikit Learn, NoSQL, REST APIs, "
+            "Microservice architecture, SQLAlchemy, Pydantic, Pytest"
+        )
+        extracted = extract_skills(text)
+        assert set(extracted) == {
+            "Microservices",
+            "Next.js",
+            "NoSQL",
+            "Node.js",
+            "Pydantic",
+            "Pytest",
+            "REST API",
+            "React",
+            "SQLAlchemy",
+            "scikit-learn",
+        }
+        # Alias duplicates collapse cleanly
+        deduped = extract_skills("React react.js ReactJS Node.js nodejs Node JS")
+        assert deduped == ["Node.js", "React"]
+        # Standalone APIs maps to API cleanly
+        assert extract_skills("Designed high-throughput APIs with FastAPI") == [
+            "API",
+            "FastAPI",
+        ]
+
 

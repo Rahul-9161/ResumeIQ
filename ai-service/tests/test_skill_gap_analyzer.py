@@ -18,8 +18,8 @@ No external dependencies are required — all pydantic models are lightweight.
 """
 
 import pytest
-from app.services.skill_gap_analyzer import SkillGapAnalyzer
 
+from app.services.skill_gap_analyzer import SkillGapAnalyzer
 
 # ─── Helper ───────────────────────────────────────────────────────────────────
 
@@ -186,4 +186,17 @@ class TestOutputOrdering:
     def test_additional_is_sorted(self):
         result = analyze(["Zebra", "Apple", "Mango"], [])
         assert result.additional == sorted(result.additional)
+
+
+class TestLegacyCompatibility:
+    def test_legacy_analyze_preserves_non_required_skills_in_additional(self):
+        """Legacy SkillGapAnalyzer.analyze() retains additional = resume - required."""
+        resume_skills = ["Python", "FastAPI", "Docker", "Redis", "Flask"]
+        required_skills = ["Python", "FastAPI"]
+        result = analyze(resume_skills, required_skills)
+        assert result.matching == ["FastAPI", "Python"]
+        assert result.missing == []
+        assert result.additional == ["Docker", "Flask", "Redis"]
+        assert result.match_rate == 1.0
+
 

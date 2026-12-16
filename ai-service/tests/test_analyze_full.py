@@ -371,3 +371,114 @@ class TestAnalyzeFullErrorHandling:
         )
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
+
+class TestPhase3PreferredAdditionalSeparationAndIntegration:
+    def test_preferred_skills_excluded_from_additional_resume_skills(self):
+        with (
+            patch("app.services.document_extractor.PdfExtractor.extract", return_value=SAMPLE_RESUME_TEXT),
+            patch("app.services.semantic_matcher.SemanticMatcher.similarity", return_value=0.84),
+        ):
+            resp = client.post(
+                "/api/v1/analyze/full",
+                headers=HEADERS,
+                files={"file": ("alex_mercer.pdf", _make_pdf_bytes(), "application/pdf")},
+                data={"job_description": SAMPLE_JOB_DESCRIPTION},
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        data = resp.json()
+        req_matching = set(data["skill_gap"]["matching"])
+        pref_skills = set(data["preferred_skills"]["preferred_skills"])
+        pref_matching = set(data["preferred_skills"]["matching"])
+        additional = set(data["skill_gap"]["additional"])
+
+        assert "Go" in pref_matching
+        assert "Kubernetes" in pref_matching
+        assert additional.isdisjoint(req_matching)
+        assert additional.isdisjoint(pref_skills)
+        assert additional.isdisjoint(pref_matching)
+
+    def test_aarav_sharma_backend_pipeline_consistency(self):
+        aarav_resume = """AARAV SHARMA
+PYTHON BACKEND DEVELOPER | MACHINE LEARNING ENTHUSIAST
+Lucknow, India | aarav.sharma@example.com | +91-9000000000
+PROFESSIONAL SUMMARY
+Motivated Computer Science graduate with hands-on experience in Python development, REST API development, database management, and machine learning. Skilled in building backend applications using Python, FastAPI, Flask, and SQL.
+TECHNICAL SKILLS
+Programming: Python, Java, SQL
+Backend: FastAPI, Flask, REST APIs
+Databases: MySQL, PostgreSQL, MongoDB
+Machine Learning: Scikit-learn, Pandas, NumPy
+Tools: Git, GitHub, Docker, Linux
+PROJECTS
+Fraud Detection System
+• Developed a machine learning model using Python, Pandas, NumPy, and Scikit-learn.
+• Built a REST API using FastAPI to serve predictions.
+Student Management System
+• Developed a backend application using Python and Flask with MySQL.
+• Used Git and GitHub for version control.
+Resume Analyzer
+• Built a resume analysis application using Python and NLP techniques.
+EDUCATION
+Bachelor of Technology (B.Tech), Computer Science and Engineering
+ABC Institute of Technology | 2022–2026
+CERTIFICATIONS
+Python Programming | Machine Learning Fundamentals | SQL for Beginners
+"""
+        python_backend_jd = """Job Title: Python Backend Developer
+
+Required Technical Skills:
+- Python, FastAPI, PostgreSQL, SQL, Git, REST API
+
+Preferred Skills:
+- Docker, Linux, MongoDB, Redis, Kubernetes, CI/CD
+
+Responsibilities:
+- Build scalable microservices and database pipelines.
+"""
+        with (
+            patch("app.services.document_extractor.PdfExtractor.extract", return_value=aarav_resume),
+            patch("app.services.semantic_matcher.SemanticMatcher.similarity", return_value=0.645),
+        ):
+            resp = client.post(
+                "/api/v1/analyze/full",
+                headers=HEADERS,
+                files={"file": ("aarav.pdf", _make_pdf_bytes(), "application/pdf")},
+                data={"job_description": python_backend_jd},
+            )
+
+        assert resp.status_code == status.HTTP_200_OK
+        data = resp.json()
+
+        # Required skills matched without compound "REST" / "API" inflation
+        assert data["skill_gap"]["match_rate"] == 1.0
+        assert set(data["skill_gap"]["matching"]) == {
+            "FastAPI",
+            "Git",
+            "PostgreSQL",
+            "Python",
+            "REST API",
+            "SQL",
+        }
+        assert data["skill_gap"]["missing"] == []
+
+        # Matched preferred skills do NOT leak into additional resume skills
+        assert set(data["preferred_skills"]["matching"]) == {"Docker", "Linux", "MongoDB"}
+        assert set(data["preferred_skills"]["missing"]) == {"CI/CD", "Kubernetes", "Redis"}
+        additional = set(data["skill_gap"]["additional"])
+        assert additional.isdisjoint({"Docker", "Linux", "MongoDB"})
+        assert {"Flask", "GitHub", "Java", "MySQL", "NLP"}.issubset(additional)
+
+        # Overall score matches exact documented formula (50% ATS + 30% semantic + 20% skill_gap)
+        expected_overall = min(
+            round(
+                data["ats_score"]["total"] * 0.5
+                + 64.5 * 0.3
+                + data["skill_gap"]["match_rate"] * 100 * 0.2
+            ),
+            100,
+        )
+        assert data["semantic_score"] == 64.5
+        assert data["overall_score"] == expected_overall
+
+

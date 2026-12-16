@@ -451,10 +451,23 @@ Benefits:
 - Remote work and annual AWS certification reimbursement.
 """
         parsed = JobParser.parse(jd)
-        assert set(parsed.required_skills) == {"API", "FastAPI", "Git", "PostgreSQL", "Python", "REST", "REST API", "SQL"}
-        assert set(parsed.preferred_skills) == {"Celery", "Docker", "Kubernetes", "Redis", "Terraform"}
+        assert set(parsed.required_skills) == {
+            "FastAPI",
+            "Git",
+            "PostgreSQL",
+            "Python",
+            "REST API",
+            "SQL",
+        }
+        assert set(parsed.preferred_skills) == {
+            "Celery",
+            "Docker",
+            "Kubernetes",
+            "Redis",
+            "Terraform",
+        }
 
-        resume_skills = ["Python", "FastAPI", "PostgreSQL", "SQL", "Git", "REST API", "REST", "API", "Docker"]
+        resume_skills = ["Python", "FastAPI", "PostgreSQL", "SQL", "Git", "REST API", "Docker"]
         req_gap = SkillGapAnalyzer.analyze(resume_skills, parsed.required_skills)
         pref_gap = SkillGapAnalyzer.analyze(resume_skills, parsed.preferred_skills)
 
@@ -462,5 +475,14 @@ Benefits:
         assert req_gap.missing == []
         assert pref_gap.matching == ["Docker"]
         assert pref_gap.missing == ["Celery", "Kubernetes", "Redis", "Terraform"]
+
+    def test_standalone_rest_and_api_still_extracted_when_explicit(self):
+        jd = """
+Required Technical Skills:
+- REST API development, REST architecture, and API gateway design with Python
+"""
+        parsed = JobParser.parse(jd)
+        assert {"API", "Python", "REST", "REST API"}.issubset(set(parsed.required_skills))
+
 
 
