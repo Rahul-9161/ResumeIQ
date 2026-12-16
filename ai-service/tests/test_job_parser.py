@@ -1,7 +1,9 @@
 """Tests for JobParser — required/preferred skill classification and metadata."""
 
-from app.services.job_parser import JobParser
+import pytest
 
+from app.services.job_parser import JobParser
+from app.services.skill_gap_analyzer import SkillGapAnalyzer
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -295,5 +297,170 @@ Preferred:
         result = JobParser.parse(jd)
         assert "AWS Certified Solutions Architect" in result.certifications
         assert "CKA" in result.certifications
+
+
+# ---------------------------------------------------------------------------
+# Heading Variations, Decorated Headers, Inline Lists & Neutral Boundaries
+# ---------------------------------------------------------------------------
+
+
+class TestSectionHeadingClassificationFixes:
+    @pytest.mark.parametrize(
+        "required_header",
+        [
+            "Required Skills:",
+            "Required Technical Skills:",
+            "Must-Have Skills:",
+            "Core Skills:",
+            "Core Requirements:",
+            "Technical Requirements:",
+            "Minimum Skills:",
+        ],
+    )
+    def test_required_heading_variations_detected(self, required_header: str):
+        jd = f"""
+{required_header}
+- Python, FastAPI, PostgreSQL
+
+Preferred Skills:
+- Redis, Kubernetes
+"""
+        result = JobParser.parse(jd)
+        assert {"Python", "FastAPI", "PostgreSQL"}.issubset(set(result.required_skills))
+        assert {"Redis", "Kubernetes"}.issubset(set(result.preferred_skills))
+        assert "Redis" not in result.required_skills
+        assert "Kubernetes" not in result.required_skills
+
+    @pytest.mark.parametrize(
+        "preferred_header",
+        [
+            "Preferred Skills:",
+            "Preferred Technical Skills:",
+            "Preferred Qualifications:",
+            "Preferred Skills (Nice to Have):",
+            "Nice to Have Skills:",
+            "Good to Have Skills:",
+            "Bonus Skills:",
+            "Optional Skills:",
+            "Plus Skills:",
+        ],
+    )
+    def test_preferred_heading_variations_isolated_from_required(self, preferred_header: str):
+        jd = f"""
+Required Skills:
+- Python, FastAPI, PostgreSQL, Docker
+
+{preferred_header}
+- Redis, Kubernetes, Terraform, GraphQL
+"""
+        result = JobParser.parse(jd)
+        req = set(result.required_skills)
+        pref = set(result.preferred_skills)
+        assert {"Python", "FastAPI", "PostgreSQL", "Docker"}.issubset(req)
+        assert {"Redis", "Kubernetes", "Terraform", "GraphQL"}.issubset(pref)
+        assert pref.isdisjoint(req)
+
+    def test_markdown_bold_numbered_and_bullet_headings(self):
+        jd = """
+## 1. **Required Technical Skills:**
+- Python, Django, PostgreSQL
+
+### 2. **Preferred Skills (Nice to Have):**
+* Kubernetes, Redis, Kafka
+
+- Compensation & Benefits:
+- Git, AWS internal perks
+"""
+        result = JobParser.parse(jd)
+        assert set(result.required_skills) == {"Django", "PostgreSQL", "Python"}
+        assert set(result.preferred_skills) == {"Kafka", "Kubernetes", "Redis"}
+
+    def test_inline_skill_headings_and_jd_no_sections_fixture(self):
+        jd = """
+Required Technical Skills: Python, FastAPI, PostgreSQL
+**Preferred Skills:** Docker, Redis, Kubernetes
+Benefits: Health insurance, GraphQL study stipend
+"""
+        result = JobParser.parse(jd)
+        assert set(result.required_skills) == {"FastAPI", "PostgreSQL", "Python"}
+        assert set(result.preferred_skills) == {"Docker", "Kubernetes", "Redis"}
+        assert "GraphQL" not in result.required_skills
+        assert "GraphQL" not in result.preferred_skills
+
+        # Previously unused JD_NO_SECTIONS fixture: prose stays required, inline "Nice to have:" stays preferred
+        no_sec_result = JobParser.parse(JD_NO_SECTIONS)
+        assert {"Python", "Django", "PostgreSQL", "Docker"}.issubset(set(no_sec_result.required_skills))
+        assert set(no_sec_result.preferred_skills) == {"Kubernetes", "Terraform"}
+
+    def test_neutral_sections_isolated_when_explicit_required_exists(self):
+        jd = """
+About Us:
+We operate large-scale AWS, Kafka, and Kubernetes infrastructure for fintech teams.
+
+Role Overview:
+Collaborate across React and GraphQL product squads.
+
+Required Skills:
+Python, FastAPI, PostgreSQL, Git
+
+Responsibilities:
+- Support Terraform automation and Prometheus/CI/CD workflows.
+
+Preferred Technical Skills:
+Docker, Redis
+
+Benefits:
+- Learning budget for Go, Rust, and TensorFlow.
+"""
+        result = JobParser.parse(jd)
+        assert set(result.required_skills) == {"FastAPI", "Git", "PostgreSQL", "Python"}
+        assert set(result.preferred_skills) == {"Docker", "Redis"}
+        for neutral_skill in ("AWS", "Kafka", "Kubernetes", "React", "GraphQL", "Terraform", "Go", "Rust", "TensorFlow"):
+            assert neutral_skill not in result.required_skills
+            assert neutral_skill not in result.preferred_skills
+
+    def test_neutral_only_jd_without_required_header_preserves_fallback(self):
+        jd = """
+Role Overview:
+Seeking a backend developer with Python, Django, and PostgreSQL skills.
+
+Responsibilities:
+Build Docker services and REST APIs.
+"""
+        result = JobParser.parse(jd)
+        assert {"Python", "Django", "PostgreSQL", "Docker"}.issubset(set(result.required_skills))
+        assert result.preferred_skills == []
+
+    def test_python_backend_developer_jd_skill_gap_separation(self):
+        jd = """
+Job Title: Python Backend Developer
+
+Company Overview:
+We build SaaS analytics using React and GraphQL.
+
+Required Technical Skills:
+- Python, FastAPI, PostgreSQL, SQL, Git, REST API
+
+Preferred Skills (Nice to Have):
+- Docker, Redis, Kubernetes, Terraform, Celery
+
+Responsibilities:
+- Design scalable backend services and mentor junior engineers.
+
+Benefits:
+- Remote work and annual AWS certification reimbursement.
+"""
+        parsed = JobParser.parse(jd)
+        assert set(parsed.required_skills) == {"API", "FastAPI", "Git", "PostgreSQL", "Python", "REST", "REST API", "SQL"}
+        assert set(parsed.preferred_skills) == {"Celery", "Docker", "Kubernetes", "Redis", "Terraform"}
+
+        resume_skills = ["Python", "FastAPI", "PostgreSQL", "SQL", "Git", "REST API", "REST", "API", "Docker"]
+        req_gap = SkillGapAnalyzer.analyze(resume_skills, parsed.required_skills)
+        pref_gap = SkillGapAnalyzer.analyze(resume_skills, parsed.preferred_skills)
+
+        assert req_gap.match_rate == 1.0
+        assert req_gap.missing == []
+        assert pref_gap.matching == ["Docker"]
+        assert pref_gap.missing == ["Celery", "Kubernetes", "Redis", "Terraform"]
 
 

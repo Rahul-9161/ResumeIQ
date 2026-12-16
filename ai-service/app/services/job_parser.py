@@ -18,7 +18,6 @@ Classification rules:
 
 import logging
 import re
-from typing import List, Optional
 
 from app.constants import extract_certifications, extract_skills
 from app.schemas.parse import JobParseResponse
@@ -62,34 +61,59 @@ EDUCATION_REQ_RE = re.compile(
 
 # ---------------------------------------------------------------------------
 # Section header patterns
-# A "header line" is a short line (≤ 80 chars) that matches one of these.
+# Candidate header lines are normalised (stripping markdown, bold, bullets,
+# and numbering) before matching. Supports standalone and inline `Header: ...`
+# lines.
 # ---------------------------------------------------------------------------
+_REQ_TAIL = r"(?:technical\s+)?(?:skills?|qualifications?|requirements?|experience)"
+_PREF_PAREN = r"(?:\s*\(\s*(?:nice[\s\-]?to[\s\-]?have|optional|bonus|plus|preferred)\s*\))?"
+_REQ_PAREN = r"(?:\s*\(\s*(?:mandatory|required|essential|must[\s\-]?have)\s*\))?"
+
 REQUIRED_HEADER_RE = re.compile(
-    r"""^(?:
-        requirements?
-        |required(?:\s+(?:skills?|qualifications?|experience))?
-        |must[\s\-]?have
-        |what\s+you(?:\'ll)?\s+(?:need|bring|have)
-        |essential(?:\s+(?:skills?|qualifications?|experience))?
-        |minimum\s+qualifications?
-        |basic\s+qualifications?
-        |key\s+(?:requirements?|qualifications?)
+    rf"""^(?:
+        (?:core|technical|key|essential|minimum|basic|mandatory)\s+{_REQ_TAIL}
+        |requirements?
+        |required(?:\s+{_REQ_TAIL})?
+        |must[\s\-]?have(?:\s+{_REQ_TAIL})?
+        |what\s+you(?:'ll|\s+will)?\s+(?:need|bring|have)
+        |essential(?:\s+{_REQ_TAIL})?
+        |(?:minimum|basic|key|core)\s+(?:requirements?|qualifications?|skills?)
         |you\s+(?:will|must|should)\s+have
-        |we(?:\'re)?\s+looking\s+for
-    )\s*:?\s*$""",
+        |we(?:'re|\s+are)?\s+looking\s+for
+    ){_REQ_PAREN}\s*:?\s*$""",
     re.IGNORECASE | re.VERBOSE,
 )
 
 PREFERRED_HEADER_RE = re.compile(
-    r"""^(?:
-        preferred(?:\s+(?:skills?|qualifications?|experience))?
-        |nice[\s\-]?to[\s\-]?have
-        |bonus\s*(?:points?)?
-        |desirable(?:\s+(?:skills?|qualifications?))?
-        |additional(?:\s+(?:skills?|qualifications?|experience))?
-        |plus(?:es?)?
-        |good\s+to\s+have
+    rf"""^(?:
+        preferred(?:\s+(?:or\s+bonus|[/&]\s*nice[\s\-]?to[\s\-]?have))?(?:\s+{_REQ_TAIL})?
+        |nice[\s\-]?to[\s\-]?have(?:\s+{_REQ_TAIL})?
+        |good[\s\-]?to[\s\-]?have(?:\s+{_REQ_TAIL})?
+        |bonus(?:\s+(?:points?|{_REQ_TAIL}))?
+        |optional(?:\s+{_REQ_TAIL})?
+        |desirable(?:\s+{_REQ_TAIL})?
+        |additional(?:\s+(?:technical\s+)?(?:skills?|qualifications?|experience))?
+        |plus(?:es)?(?:\s+{_REQ_TAIL})?
         |would\s+be\s+(?:a\s+)?(?:plus|bonus|advantage)
+    ){_PREF_PAREN}\s*:?\s*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+NEUTRAL_HEADER_RE = re.compile(
+    r"""^(?:
+        (?:key\s+|core\s+|primary\s+|job\s+)?responsibilit(?:y|ies)
+        |(?:key\s+|daily\s+)?duties
+        |what\s+you(?:'ll|\s+will)?\s+do
+        |about(?:\s+(?:us|the\s+(?:company|team|role|position|job)))?
+        |(?:company|role|position|job)\s+(?:overview|summary|description)
+        |(?:our\s+)?(?:company|team|culture|mission)
+        |benefits?(?:\s*(?:&|and|/)\s*perks?)?
+        |perks?(?:\s*(?:&|and|/)\s*benefits?)?
+        |compensation(?:\s*(?:&|and|/)\s*benefits?)?
+        |(?:salary|pay)(?:\s*(?:&|and|/)\s*benefits?)?
+        |what\s+we\s+offer
+        |how\s+to\s+apply
+        |equal\s+opportunity(?:\s+employer)?
     )\s*:?\s*$""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -145,32 +169,89 @@ _LEVEL_CANONICAL: dict[str, str] = {
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _classify_segments(text: str) -> dict[str, str]:
+_DECORATION_PREFIX_RE = re.compile(r"^(?:#{1,6}\s+|\d+[.)]\s+|[•\-\*]\s+)+")
+
+
+def _clean_header_token(raw: str) -> str:
+    """Strip markdown headings, list bullets, numbering, and emphasis markers."""
+    text = raw.strip()
+    while True:
+        updated = _DECORATION_PREFIX_RE.sub("", text).strip()
+        updated = updated.strip("*_`~-– ").strip()
+        if updated == text:
+            return updated
+        text = updated
+
+
+def _match_header_label(candidate: str) -> str | None:
+    """Return 'required', 'preferred', 'other' (neutral), or None."""
+    if not candidate or len(candidate) > 80:
+        return None
+    if PREFERRED_HEADER_RE.match(candidate):
+        return "preferred"
+    if REQUIRED_HEADER_RE.match(candidate):
+        return "required"
+    if NEUTRAL_HEADER_RE.match(candidate):
+        return "other"
+    return None
+
+
+def _parse_header_line(line: str) -> tuple[str | None, str]:
+    """
+    Detect standalone or inline section headers.
+
+    Returns ``(label, inline_content)`` when a header is recognized, or
+    ``(None, line)`` for ordinary content lines.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return None, line
+
+    # 1. Check standalone header lines (with optional trailing colon)
+    cleaned_whole = _clean_header_token(stripped.rstrip(":"))
+    if len(stripped) <= 90:
+        label = _match_header_label(cleaned_whole)
+        if label is not None:
+            return label, ""
+
+    # 2. Check inline `Header: item1, item2` lines
+    if ":" in stripped:
+        prefix, rest = stripped.split(":", 1)
+        cleaned_prefix = _clean_header_token(prefix)
+        label = _match_header_label(cleaned_prefix)
+        if label is not None:
+            cleaned_rest = rest.lstrip("*_ \t").strip()
+            return label, cleaned_rest
+
+    return None, line
+
+
+def _classify_segments(text: str) -> tuple[dict[str, str], bool]:
     """
     Split *text* into labelled segments: "required", "preferred", "other".
 
-    Returns a dict mapping label → concatenated text for that label.
-    If no section headers are detected, everything goes into "other".
+    Returns ``(segments_dict, has_explicit_required_section)``.
     """
-    segments: dict[str, List[str]] = {
+    segments: dict[str, list[str]] = {
         "required": [],
         "preferred": [],
         "other": [],
     }
     current_label = "other"
+    has_required_section = False
 
     for line in text.splitlines():
-        stripped = line.strip()
-        if len(stripped) <= 80:
-            if REQUIRED_HEADER_RE.match(stripped):
-                current_label = "required"
-                continue
-            if PREFERRED_HEADER_RE.match(stripped):
-                current_label = "preferred"
-                continue
+        label, inline_content = _parse_header_line(line)
+        if label is not None:
+            current_label = label
+            if label == "required":
+                has_required_section = True
+            if inline_content:
+                segments[current_label].append(inline_content)
+            continue
         segments[current_label].append(line)
 
-    return {label: "\n".join(lines) for label, lines in segments.items()}
+    return {lbl: "\n".join(lines) for lbl, lines in segments.items()}, has_required_section
 
 
 # ---------------------------------------------------------------------------
@@ -181,10 +262,14 @@ class JobParser:
     """Heuristic-based job description parser."""
 
     @staticmethod
-    def parse(text: str, title: Optional[str] = None) -> JobParseResponse:
-        segments = _classify_segments(text)
+    def parse(text: str, title: str | None = None) -> JobParseResponse:
+        segments, has_required_section = _classify_segments(text)
 
-        required_text = segments["required"] + "\n" + segments["other"]
+        # When an explicit Required section exists, keep neutral ("other")
+        # sections isolated so company descriptions/responsibilities do not
+        # inflate mandatory required_skills. Otherwise preserve fallback to
+        # "other" for headerless job descriptions.
+        required_text = segments["required"] if has_required_section else segments["other"]
         preferred_text = segments["preferred"]
 
         required_raw = extract_skills(required_text)
@@ -206,7 +291,7 @@ class JobParser:
         )
 
     @staticmethod
-    def _extract_job_title(text: str, explicit_title: Optional[str] = None) -> Optional[str]:
+    def _extract_job_title(text: str, explicit_title: str | None = None) -> str | None:
         """Use caller-provided title when given; otherwise extract from header lines."""
         if explicit_title and explicit_title.strip():
             return explicit_title.strip()
@@ -223,7 +308,8 @@ class JobParser:
         # (excludes sentences like "We are hiring..." and section headers)
         for line in lines[:2]:
             if len(line) <= 80 and not line.endswith("."):
-                if REQUIRED_HEADER_RE.match(line) or PREFERRED_HEADER_RE.match(line):
+                cleaned_line = _clean_header_token(line.rstrip(":"))
+                if _match_header_label(cleaned_line) is not None:
                     continue
                 if ROLE_KEYWORD_RE.search(line) and not re.match(
                     r"^(?:about|we\s+are|our\s+team|company|overview)\b",
@@ -237,7 +323,7 @@ class JobParser:
         return None
 
     @staticmethod
-    def _extract_experience_years(text: str) -> Optional[int]:
+    def _extract_experience_years(text: str) -> int | None:
         """Return the highest year count mentioned (most demanding requirement)."""
         matches = EXPERIENCE_RE.findall(text)
         if not matches:
@@ -247,11 +333,11 @@ class JobParser:
         return max(years) if years else None
 
     @staticmethod
-    def _extract_education_requirements(text: str) -> List[str]:
+    def _extract_education_requirements(text: str) -> list[str]:
         """Extract degree/education requirement phrases without fabricating."""
         matches = EDUCATION_REQ_RE.findall(text)
         seen: set[str] = set()
-        result: List[str] = []
+        result: list[str] = []
         for match in matches:
             cleaned = re.sub(r"\s+", " ", match).strip(" .,:;")
             if cleaned and cleaned.lower() not in seen:
@@ -260,11 +346,11 @@ class JobParser:
         return result
 
     @staticmethod
-    def _extract_certifications(text: str) -> List[str]:
+    def _extract_certifications(text: str) -> list[str]:
         return extract_certifications(text)
 
     @staticmethod
-    def _extract_employment_type(text: str) -> Optional[str]:
+    def _extract_employment_type(text: str) -> str | None:
         m = EMPLOYMENT_TYPE_RE.search(text)
         if not m:
             return None
@@ -274,7 +360,7 @@ class JobParser:
         )
 
     @staticmethod
-    def _extract_experience_level(text: str) -> Optional[str]:
+    def _extract_experience_level(text: str) -> str | None:
         # Check job title line first (usually first 3 lines), then body
         lines = text.splitlines()
         candidates = lines[:3] + lines[3:]
