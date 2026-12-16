@@ -1,7 +1,7 @@
-"""Semantic similarity scoring using sentence transformers."""
+"""Semantic similarity scoring using sentence embeddings."""
 
 import logging
-from sklearn.metrics.pairwise import cosine_similarity
+
 import numpy as np
 
 from app.core.model_manager import ModelManager
@@ -17,5 +17,10 @@ class SemanticMatcher:
         """Returns a similarity score in [0.0, 1.0]."""
         model = ModelManager.get()
         embeddings = model.encode([text_a, text_b], convert_to_tensor=False)
-        score = cosine_similarity([embeddings[0]], [embeddings[1]])[0][0]
+        vec_a = np.asarray(embeddings[0], dtype=np.float32)
+        vec_b = np.asarray(embeddings[1], dtype=np.float32)
+        denom = float(np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
+        if denom == 0.0:
+            return 0.0
+        score = float(np.dot(vec_a, vec_b) / denom)
         return float(np.clip(score, 0.0, 1.0))

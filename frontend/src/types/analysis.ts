@@ -74,8 +74,66 @@ export interface FullAnalysisResponse {
   recommendations: string[]
 }
 
-export interface HealthResponse {
+export interface ResumeResponse {
+  id: string
+  originalFileName: string
+  fileType: string
+  fileSize: number
+  uploadedAt: string
+}
+
+export interface JobDescriptionRequest {
+  jobTitle: string
+  description: string
+}
+
+export interface JobDescriptionResponse {
+  id: string
+  jobTitle: string
+  description: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CreateAnalysisRequest {
+  resumeId: string
+  jobDescriptionId: string
+}
+
+export interface AnalysisResponse {
+  id: string
+  resumeId: string
+  resumeFileName: string
+  jobDescriptionId: string
+  jobTitle: string
+  overallScore: number
+  atsScore: number
+  semanticScore: number
+  analysisResult: FullAnalysisResponse
+  createdAt: string
+}
+
+export interface AnalysisSummaryResponse {
+  id: string
+  resumeId: string
+  resumeFileName: string
+  jobDescriptionId: string
+  jobTitle: string
+  overallScore: number
+  atsScore: number
+  semanticScore: number
+  createdAt: string
+}
+
+export interface PagedResponse<T> {
+  content: T[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+  last: boolean
+}
+
+export interface BackendHealthResponse {
   status: string
-  model_loaded: boolean
-  environment: string
 }

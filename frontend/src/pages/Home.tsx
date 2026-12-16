@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { useAuth } from '@/hooks/useAuth'
 import {
   ArrowRight,
   BarChart3,
@@ -56,6 +57,8 @@ const STEPS = [
 ]
 
 export default function Home() {
+  const { isAuthenticated } = useAuth()
+
   return (
     <div className="bg-slate-50">
       {/* Hero Section */}
@@ -79,14 +82,14 @@ export default function Home() {
 
             <div className="flex flex-wrap items-center gap-3.5 pt-2">
               <Link
-                to="/analyze"
+                to={isAuthenticated ? '/dashboard' : '/register'}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm"
               >
-                Get Started
+                {isAuthenticated ? 'Go to Dashboard' : 'Get Started'}
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
-                to="/analyze"
+                to="/analyzer"
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
               >
                 <Upload className="w-4 h-4 text-slate-500" />
@@ -101,7 +104,7 @@ export default function Home() {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                No account required
+                JWT-secured workspace
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -121,7 +124,7 @@ export default function Home() {
                   </span>
                 </div>
                 <span className="text-[11px] font-medium text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">
-                  FastAPI AI Engine
+                  ATS Analysis Engine
                 </span>
               </div>
 
@@ -192,7 +195,7 @@ export default function Home() {
               </p>
             </div>
             <Link
-              to="/analyze"
+              to="/analyzer"
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 hover:text-indigo-700"
             >
               Open Analyzer

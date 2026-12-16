@@ -1,38 +1,24 @@
 import axios from 'axios'
-import { apiClient } from '@/services/api'
-import type { FullAnalysisResponse, HealthResponse } from '@/types/analysis'
+import {
+  apiClient,
+  ApiClientError,
+  BACKEND_ROOT_URL,
+  normalizeSpringApiError,
+} from '@/services/api'
+import { createJobDescription } from '@/services/jobService'
+import { uploadResume } from '@/services/resumeService'
+import type {
+  AnalysisResponse,
+  AnalysisSummaryResponse,
+  BackendHealthResponse,
+  CreateAnalysisRequest,
+  FullAnalysisResponse,
+  JobDescriptionResponse,
+  PagedResponse,
+  ResumeResponse,
+} from '@/types/analysis'
 
-export const MAX_FILE_SIZE_MB = 10
-export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
-export const MIN_JOB_DESCRIPTION_CHARS = 50
-export const ALLOWED_EXTENSIONS = ['.pdf', '.docx'] as const
-
-export class AnalysisApiError extends Error {
-  readonly status?: number
-  readonly retryable: boolean
-
-  constructor(message: string, status?: number, retryable = true) {
-    super(message)
-    this.name = 'AnalysisApiError'
-    this.status = status
-    this.retryable = retryable
-  }
-}
-
-function extractBackendDetail(data: unknown): string | null {
-  if (typeof data !== 'object' || data === null) {
-    return null
-  }
-  const record = data as Record<string, unknown>
-  if (typeof record.detail === 'string' && record.detail.trim().length > 0) {
-    // Guard against leaking stack traces even if a server misbehaves
-    if (record.detail.includes('Traceback')) {
-      return null
-    }
-    return record.detail.trim()
-  }
-  return null
-}
+export type AnalysisStage = 'uploading' | 'saving_job' | 'analyzing'
 
 function isValidFullAnalysisResponse(data: unknown): data is FullAnalysisResponse {
   if (typeof data !== 'object' || data === null) return false
@@ -54,135 +40,199 @@ function isValidFullAnalysisResponse(data: unknown): data is FullAnalysisRespons
   )
 }
 
-function normalizeApiError(error: unknown): AnalysisApiError {
-  if (error instanceof AnalysisApiError) {
-    return error
-  }
-
-  if (!axios.isAxiosError(error)) {
-    return new AnalysisApiError(
-      'An unexpected error occurred while analyzing your resume. Please try again.',
-      undefined,
-      true
-    )
-  }
-
-  if (error.code === 'ECONNABORTED') {
-    return new AnalysisApiError(
-      'The analysis request timed out. The AI model may be warming up — please try again.',
-      undefined,
-      true
-    )
-  }
-
-  if (!error.response) {
-    return new AnalysisApiError(
-      'Unable to reach the ResumeIQ AI service. Confirm the FastAPI server is running on port 8000 and try again.',
-      undefined,
-      true
-    )
-  }
-
-  const { status, data } = error.response
-  const serverDetail = extractBackendDetail(data)
-
-  switch (status) {
-    case 400:
-      return new AnalysisApiError(
-        serverDetail || 'The uploaded file is invalid or empty. Please select another PDF or DOCX file.',
-        400,
-        false
-      )
-    case 401:
-      return new AnalysisApiError(
-        'API authentication failed. Check VITE_AI_SERVICE_API_KEY in frontend/.env.local and ensure it matches AI_SERVICE_API_KEY.',
-        401,
-        false
-      )
-    case 413:
-      return new AnalysisApiError(
-        serverDetail || `File size exceeds the ${MAX_FILE_SIZE_MB} MB limit. Please upload a smaller file.`,
-        413,
-        false
-      )
-    case 415:
-      return new AnalysisApiError(
-        serverDetail || 'Unsupported file format. Please upload a valid PDF or DOCX resume.',
-        415,
-        false
-      )
-    case 422:
-      return new AnalysisApiError(
-        serverDetail ||
-          'We could not process the uploaded document or job description. Verify the PDF/DOCX contains selectable text and the job description is at least 50 characters.',
-        422,
-        false
-      )
-    case 500:
-    case 502:
-    case 503:
-      return new AnalysisApiError(
-        'The AI analysis service encountered a temporary server error. Please try again in a moment.',
-        status,
-        true
-      )
-    default:
-      return new AnalysisApiError(
-        serverDetail || `Request failed with status ${status}. Please try again.`,
-        status,
-        status >= 500
-      )
-  }
+function isValidAnalysisResponse(data: unknown): data is AnalysisResponse {
+  if (typeof data !== 'object' || data === null) return false
+  const r = data as Record<string, unknown>
+  return (
+    typeof r.id === 'string' &&
+    typeof r.resumeId === 'string' &&
+    typeof r.resumeFileName === 'string' &&
+    typeof r.jobDescriptionId === 'string' &&
+    typeof r.overallScore === 'number' &&
+    typeof r.atsScore === 'number' &&
+    typeof r.semanticScore === 'number' &&
+    isValidFullAnalysisResponse(r.analysisResult)
+  )
 }
 
-export async function checkHealth(): Promise<HealthResponse> {
+export async function checkBackendHealth(): Promise<BackendHealthResponse> {
   try {
-    const response = await apiClient.get<HealthResponse>('/health', { timeout: 5000 })
+    const response = await axios.get<BackendHealthResponse>(
+      `${BACKEND_ROOT_URL}/actuator/health`,
+      { timeout: 5000 }
+    )
     return response.data
   } catch (error) {
-    throw normalizeApiError(error)
+    throw normalizeSpringApiError(error, 'Unable to reach the ResumeIQ backend service.')
   }
 }
 
-export interface AnalyzeFullParams {
-  file: File
-  jobDescription: string
-  jobTitle?: string
-  onUploadProgress?: (percent: number) => void
-}
-
-export async function analyzeResumeFull({
-  file,
-  jobDescription,
-  jobTitle,
-  onUploadProgress,
-}: AnalyzeFullParams): Promise<FullAnalysisResponse> {
-  const formData = new FormData()
-  formData.append('file', file)
-  formData.append('job_description', jobDescription.trim())
-  if (jobTitle && jobTitle.trim()) {
-    formData.append('job_title', jobTitle.trim())
-  }
-
+export async function createAnalysis(
+  request: CreateAnalysisRequest
+): Promise<AnalysisResponse> {
   try {
-    const response = await apiClient.post<unknown>('/api/v1/analyze/full', formData, {
-      onUploadProgress: (event) => {
-        if (!onUploadProgress || !event.total) return
-        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100))
-        onUploadProgress(pct)
-      },
-    })
-
-    if (!isValidFullAnalysisResponse(response.data)) {
-      throw new AnalysisApiError(
-        'Received an unexpected response format from the analysis service.',
+    const response = await apiClient.post<unknown>('/analyses', request)
+    if (!isValidAnalysisResponse(response.data)) {
+      throw new ApiClientError(
+        'Received an unexpected analysis payload from the server.',
         502,
+        undefined,
         true
       )
     }
-
     return response.data
   } catch (error) {
-    throw normalizeApiError(error)
+    if (axios.isAxiosError(error) && error.code === 'ECONNABORTED') {
+      throw new ApiClientError(
+        'The analysis request timed out. The AI service may still be processing — please retry.',
+        undefined,
+        undefined,
+        true
+      )
+    }
+    throw normalizeSpringApiError(
+      error,
+      'Unable to complete resume analysis. Please try again.'
+    )
+  }
+}
+
+export interface RunAnalysisWorkflowParams {
+  file: File | null
+  existingResumeId: string | null
+  jobTitle: string
+  jobDescription: string
+  existingJobId: string | null
+  onStageChange?: (stage: AnalysisStage) => void
+  onUploadProgress?: (percent: number) => void
+  onResumeCreated?: (resume: ResumeResponse) => void
+  onJobCreated?: (job: JobDescriptionResponse) => void
+}
+
+export async function runAnalysisWorkflow({
+  file,
+  existingResumeId,
+  jobTitle,
+  jobDescription,
+  existingJobId,
+  onStageChange,
+  onUploadProgress,
+  onResumeCreated,
+  onJobCreated,
+}: RunAnalysisWorkflowParams): Promise<AnalysisResponse> {
+  let resumeId = existingResumeId
+
+  if (!resumeId) {
+    if (!file) {
+      throw new ApiClientError(
+        'Please upload or select a PDF or DOCX resume.',
+        400,
+        undefined,
+        false
+      )
+    }
+    onStageChange?.('uploading')
+    const uploaded = await uploadResume(file, onUploadProgress)
+    resumeId = uploaded.id
+    onResumeCreated?.(uploaded)
+  } else {
+    onUploadProgress?.(100)
+  }
+
+  let jobDescriptionId = existingJobId
+  if (!jobDescriptionId) {
+    onStageChange?.('saving_job')
+    const savedJob = await createJobDescription({
+      jobTitle,
+      description: jobDescription,
+    })
+    jobDescriptionId = savedJob.id
+    onJobCreated?.(savedJob)
+  }
+
+  onStageChange?.('analyzing')
+  return createAnalysis({ resumeId, jobDescriptionId })
+}
+
+function isAnalysisSummary(item: unknown): item is AnalysisSummaryResponse {
+  if (typeof item !== 'object' || item === null) return false
+  const r = item as Partial<AnalysisSummaryResponse>
+  return (
+    typeof r.id === 'string' &&
+    typeof r.resumeId === 'string' &&
+    typeof r.resumeFileName === 'string' &&
+    typeof r.jobDescriptionId === 'string' &&
+    typeof r.overallScore === 'number' &&
+    typeof r.atsScore === 'number' &&
+    typeof r.semanticScore === 'number' &&
+    typeof r.createdAt === 'string'
+  )
+}
+
+function isPagedAnalysisResponse(
+  data: unknown
+): data is PagedResponse<AnalysisSummaryResponse> {
+  if (typeof data !== 'object' || data === null) return false
+  const r = data as Partial<PagedResponse<unknown>>
+  return (
+    Array.isArray(r.content) &&
+    r.content.every(isAnalysisSummary) &&
+    typeof r.page === 'number' &&
+    typeof r.size === 'number' &&
+    typeof r.totalElements === 'number' &&
+    typeof r.totalPages === 'number' &&
+    typeof r.last === 'boolean'
+  )
+}
+
+export async function listAnalyses(
+  page = 0,
+  size = 20
+): Promise<PagedResponse<AnalysisSummaryResponse>> {
+  try {
+    const response = await apiClient.get<unknown>('/analyses', {
+      params: { page, size },
+    })
+    if (!isPagedAnalysisResponse(response.data)) {
+      throw new ApiClientError(
+        'Received an unexpected analysis history response format.',
+        502,
+        undefined,
+        true
+      )
+    }
+    return response.data
+  } catch (error) {
+    throw normalizeSpringApiError(error, 'Unable to load analysis history.')
+  }
+}
+
+export async function getAnalysisById(id: string): Promise<AnalysisResponse> {
+  try {
+    const response = await apiClient.get<unknown>(
+      `/analyses/${encodeURIComponent(id)}`
+    )
+    if (!isValidAnalysisResponse(response.data)) {
+      throw new ApiClientError(
+        'Received an unexpected analysis payload from the server.',
+        502,
+        undefined,
+        true
+      )
+    }
+    return response.data
+  } catch (error) {
+    throw normalizeSpringApiError(
+      error,
+      'Unable to load the requested analysis report.'
+    )
+  }
+}
+
+export async function deleteAnalysis(id: string): Promise<void> {
+  try {
+    await apiClient.delete(`/analyses/${encodeURIComponent(id)}`)
+  } catch (error) {
+    throw normalizeSpringApiError(error, 'Unable to delete analysis report.')
   }
 }

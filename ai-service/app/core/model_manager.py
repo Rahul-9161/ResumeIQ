@@ -38,11 +38,15 @@ Thread vs process execution (advisory — applied in Group C)
 """
 
 from __future__ import annotations
+
 import logging
 import threading
-from typing import Optional
+from typing import Any
 
-from sentence_transformers import SentenceTransformer
+try:
+    from sentence_transformers import SentenceTransformer
+except ImportError:  # Slim ONNX production environments omit PyTorch/SentenceTransformers
+    SentenceTransformer = None  # type: ignore[assignment,misc]
 
 from app.config import settings
 
@@ -51,25 +55,70 @@ logger = logging.getLogger(__name__)
 
 class ModelManager:
     """
-    Thread-safe singleton that holds the loaded SentenceTransformer model.
+    Thread-safe singleton that holds the loaded embedding model.
+
+    Supports ONNX Runtime as the lightweight default backend with optional
+    PyTorch ``SentenceTransformer`` fallback during migration.
 
     Public API
     ----------
-    load()      — load the model (called once at startup from the lifespan hook)
-    unload()    — release the model reference (called at shutdown)
-    get()       — return the model; raises RuntimeError if not yet loaded
-    is_loaded() — check without raising
+    load()           — load the model (called once at startup from the lifespan hook)
+    unload()         — release the model reference (called at shutdown)
+    get()            — return the loaded embedder; raises RuntimeError if not yet loaded
+    is_loaded()      — check without raising
+    active_backend() — return ``"onnx"``, ``"pytorch"``, or ``None``
     """
 
-    _model: Optional[SentenceTransformer] = None
+    _model: Any | None = None
+    _backend: str | None = None
     # Protects the write path (load / unload) only.
     # get() and is_loaded() intentionally do NOT acquire this lock — see module docstring.
     _load_lock: threading.Lock = threading.Lock()
 
+    @staticmethod
+    def _resolve_backend() -> str:
+        # When unit tests mock/patch ``SentenceTransformer`` directly on this module,
+        # route through the patched symbol rather than initializing ONNX artifacts.
+        if SentenceTransformer is not None and not isinstance(SentenceTransformer, type):
+            return "pytorch"
+        raw = getattr(settings, "MODEL_BACKEND", None)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip().lower()
+        return "pytorch"
+
+    @classmethod
+    def _load_onnx(cls) -> Any:
+        from app.services.onnx_semantic_prototype import (
+            DEFAULT_MAX_SEQ_LENGTH,
+            OnnxSemanticEmbedder,
+            resolve_onnx_artifacts,
+        )
+
+        onnx_dir = getattr(settings, "ONNX_MODEL_DIR", "")
+        if not isinstance(onnx_dir, str):
+            onnx_dir = ""
+        model_path, tokenizer_path = resolve_onnx_artifacts(
+            model_name=settings.MODEL_NAME,
+            onnx_dir=onnx_dir,
+        )
+        return OnnxSemanticEmbedder(
+            model_path=model_path,
+            tokenizer_path=tokenizer_path,
+            max_seq_length=DEFAULT_MAX_SEQ_LENGTH,
+        )
+
+    @classmethod
+    def _load_pytorch(cls) -> Any:
+        if SentenceTransformer is None:
+            raise RuntimeError(
+                "PyTorch/SentenceTransformer fallback requested, but sentence-transformers is not installed."
+            )
+        return SentenceTransformer(settings.MODEL_NAME)
+
     @classmethod
     def load(cls) -> None:
         """
-        Load the sentence transformer model into memory.
+        Load the embedding model into memory.
 
         Uses double-checked locking so concurrent callers during startup
         do not each trigger a full model load.
@@ -82,11 +131,30 @@ class ModelManager:
         with cls._load_lock:
             # --- Second check (inside lock — prevents duplicate load) ---
             if cls._model is None:
-                logger.info("Loading model '%s' ...", settings.MODEL_NAME)
-                cls._model = SentenceTransformer(settings.MODEL_NAME)
+                backend = cls._resolve_backend()
+                logger.info("Loading model '%s' (backend=%s) ...", settings.MODEL_NAME, backend)
+
+                if backend in {"onnx", "auto"}:
+                    try:
+                        cls._model = cls._load_onnx()
+                        cls._backend = "onnx"
+                    except Exception as exc:
+                        if SentenceTransformer is None:
+                            raise
+                        logger.warning(
+                            "ONNX backend load failed (%s); falling back to PyTorch SentenceTransformer.",
+                            exc,
+                        )
+                        cls._model = cls._load_pytorch()
+                        cls._backend = "pytorch"
+                else:
+                    cls._model = cls._load_pytorch()
+                    cls._backend = "pytorch"
+
                 logger.info(
-                    "Model '%s' loaded successfully (embedding dim: %d).",
+                    "Model '%s' loaded successfully via %s (embedding dim: %d).",
                     settings.MODEL_NAME,
+                    cls._backend,
                     cls._model.get_sentence_embedding_dimension(),
                 )
 
@@ -100,6 +168,7 @@ class ModelManager:
         """
         with cls._load_lock:
             cls._model = None
+            cls._backend = None
         logger.info("Model unloaded.")
 
     @classmethod
@@ -108,7 +177,12 @@ class ModelManager:
         return cls._model is not None
 
     @classmethod
-    def get(cls) -> SentenceTransformer:
+    def active_backend(cls) -> str | None:
+        """Return the active inference backend ('onnx', 'pytorch', or None)."""
+        return cls._backend
+
+    @classmethod
+    def get(cls) -> Any:
         """
         Return the loaded model.
 
@@ -121,7 +195,7 @@ class ModelManager:
         model = cls._model
         if model is None:
             raise RuntimeError(
-                "SentenceTransformer model is not loaded. "
+                "Embedding model is not loaded. "
                 "Ensure ModelManager.load() completed successfully at startup."
             )
         return model

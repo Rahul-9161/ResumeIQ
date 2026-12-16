@@ -56,3 +56,22 @@ class TestConfigValidation:
     def test_allowed_origins_list_strips_whitespace(self):
         s = Settings(ALLOWED_ORIGINS="  http://a.com , http://b.com   ")
         assert s.allowed_origins_list == ["http://a.com", "http://b.com"]
+
+    def test_production_rejects_weak_or_default_api_key(self):
+        with pytest.raises(ValueError, match="AI_SERVICE_API_KEY"):
+            Settings(ENVIRONMENT="production")
+
+    def test_production_accepts_strong_api_key(self):
+        s = Settings(
+            ENVIRONMENT="production",
+            AI_SERVICE_API_KEY="strong-production-secret-key-2026",
+            ALLOWED_ORIGINS="http://backend:8080",
+        )
+        assert s.ENVIRONMENT == "production"
+
+    def test_model_backend_validation(self):
+        assert Settings().MODEL_BACKEND == "onnx"
+        for backend in ("onnx", "pytorch", "auto", "ONNX"):
+            assert Settings(MODEL_BACKEND=backend).MODEL_BACKEND == backend.lower()
+        with pytest.raises(ValueError, match="Invalid MODEL_BACKEND"):
+            Settings(MODEL_BACKEND="invalid-engine")

@@ -1,10 +1,8 @@
 # ============================================================
-# ResumeIQ – Docker Compose (Development)
-# Brings up PostgreSQL+pgvector, Spring Boot backend,
-# FastAPI AI service, and React frontend in one command.
+# ResumeIQ – Docker Compose (Full Stack Local Production Mode)
+# Brings up PostgreSQL+pgvector, FastAPI AI service,
+# Spring Boot backend, and Nginx/React frontend.
 # ============================================================
-
-version: "3.9"
 
 services:
   # ──────────────── PostgreSQL + pgvector ────────────────
@@ -15,16 +13,38 @@ services:
     environment:
       POSTGRES_DB:       ${DB_NAME:-resumeiq}
       POSTGRES_USER:     ${DB_USER:-resumeiq_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-password}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "${DB_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-resumeiq_user} -d ${DB_NAME:-resumeiq}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - resumeiq-net
+
+  # ──────────────── FastAPI AI Service ────────────────
+  ai-service:
+    build:
+      context: ../ai-service
+      dockerfile: Dockerfile
+    container_name: resumeiq-ai
+    restart: unless-stopped
+    environment:
+      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:?AI_SERVICE_API_KEY is required}
+      GEMINI_API_KEY:     ${GEMINI_API_KEY:-}
+      MODEL_NAME:         all-MiniLM-L6-v2
+      ENVIRONMENT:        production
+      ALLOWED_ORIGINS:    http://backend:8080
+    volumes:
+      - model_cache:/app/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     networks:
       - resumeiq-net
 
@@ -38,25 +58,27 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      ai-service:
+        condition: service_healthy
     environment:
-      SPRING_PROFILES_ACTIVE: dev
+      SPRING_PROFILES_ACTIVE: prod
       DB_HOST:               db
       DB_PORT:               5432
       DB_NAME:               ${DB_NAME:-resumeiq}
       DB_USER:               ${DB_USER:-resumeiq_user}
-      DB_PASSWORD:           ${DB_PASSWORD:-password}
-      JWT_SECRET:            ${JWT_SECRET:-dev-secret-key-change-in-production}
-      JWT_EXPIRATION:        ${JWT_EXPIRATION:-86400000}
-      JWT_REFRESH_EXPIRATION:${JWT_REFRESH_EXPIRATION:-604800000}
-      AI_SERVICE_URL:        http://ai-service:8000
-      AI_SERVICE_API_KEY:    ${AI_SERVICE_API_KEY:-internal-dev-key}
+      DB_PASSWORD:           ${DB_PASSWORD:?DB_PASSWORD is required}
+      DB_PARAMS:             ${DB_PARAMS:-}
+      JWT_SECRET:            ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_EXPIRATION:         ${JWT_EXPIRATION:-86400000}
+      JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-604800000}
+      AI_SERVICE_URL:         http://ai-service:8000
+      AI_SERVICE_API_KEY:     ${AI_SERVICE_API_KEY:?AI_SERVICE_API_KEY is required}
+      CORS_ALLOWED_ORIGINS:   "${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
       UPLOAD_DIR:            /app/uploads
     volumes:
       - upload_data:/app/uploads
-    ports:
-      - "8080:8080"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -64,44 +86,26 @@ services:
     networks:
       - resumeiq-net
 
-  # ──────────────── FastAPI AI Service ────────────────
-  ai-service:
-    build:
-      context: ../ai-service
-      dockerfile: Dockerfile
-    container_name: resumeiq-ai
-    restart: unless-stopped
-    environment:
-      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:-internal-dev-key}
-      GEMINI_API_KEY:     ${GEMINI_API_KEY:-}
-      MODEL_NAME:         all-MiniLM-L6-v2
-      ENVIRONMENT:        development
-    volumes:
-      - model_cache:/root/.cache/huggingface
-    ports:
-      - "8000:8000"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 90s
-    networks:
-      - resumeiq-net
-
-  # ──────────────── React Frontend ────────────────
+  # ──────────────── React Frontend (Nginx) ────────────────
   frontend:
     build:
       context: ../frontend
       dockerfile: Dockerfile
       args:
-        VITE_API_BASE_URL: http://localhost:8080/api/v1
+        VITE_API_BASE_URL: /api/v1
     container_name: resumeiq-frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "5173:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - resumeiq-net
 

@@ -1,48 +1,118 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { ArrowRight, Activity } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { Activity, ArrowRight } from 'lucide-react'
 import ErrorMessage from '@/components/ErrorMessage'
-import JobDescriptionInput from '@/components/JobDescriptionInput'
+import JobDescriptionInput, { type JobInputMode } from '@/components/JobDescriptionInput'
 import LoadingState from '@/components/LoadingState'
-import ResumeUploader from '@/components/ResumeUploader'
+import ResumeUploader, { type ResumeInputMode } from '@/components/ResumeUploader'
 import {
-  analyzeResumeFull,
-  checkHealth,
-  MIN_JOB_DESCRIPTION_CHARS,
+  checkBackendHealth,
+  runAnalysisWorkflow,
+  type AnalysisStage,
 } from '@/services/analysisService'
-import type { FullAnalysisResponse } from '@/types/analysis'
+import { ApiClientError } from '@/services/api'
+import {
+  listJobDescriptions,
+  MAX_JOB_TITLE_CHARS,
+  MIN_JOB_DESCRIPTION_CHARS,
+  MIN_JOB_TITLE_CHARS,
+} from '@/services/jobService'
+import { listResumes } from '@/services/resumeService'
+import type {
+  AnalysisResponse,
+  JobDescriptionResponse,
+  ResumeResponse,
+} from '@/types/analysis'
+
+interface AnalyzerLocationState {
+  resumeId?: string
+  jobId?: string
+}
 
 interface AnalyzerProps {
-  onAnalysisComplete: (result: FullAnalysisResponse, fileName: string) => void
+  onAnalysisComplete: (analysis: AnalysisResponse) => void
 }
 
 export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const preselectedState = location.state as AnalyzerLocationState | null
 
+  const [resumeMode, setResumeMode] = useState<ResumeInputMode>(
+    preselectedState?.resumeId ? 'saved' : 'upload'
+  )
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [savedResumes, setSavedResumes] = useState<ResumeResponse[]>([])
+  const [selectedSavedResumeId, setSelectedSavedResumeId] = useState<string | null>(
+    preselectedState?.resumeId ?? null
+  )
+  const [uploadedResumeId, setUploadedResumeId] = useState<string | null>(null)
+
+  const [jobMode, setJobMode] = useState<JobInputMode>(
+    preselectedState?.jobId ? 'saved' : 'create'
+  )
   const [jobTitle, setJobTitle] = useState('')
   const [jobDescription, setJobDescription] = useState('')
+  const [savedJobs, setSavedJobs] = useState<JobDescriptionResponse[]>([])
+  const [selectedSavedJobId, setSelectedSavedJobId] = useState<string | null>(
+    preselectedState?.jobId ?? null
+  )
+  const [createdJobId, setCreatedJobId] = useState<string | null>(null)
 
   const [fileError, setFileError] = useState<string | null>(null)
+  const [jobTitleError, setJobTitleError] = useState<string | null>(null)
   const [jdError, setJdError] = useState<string | null>(null)
   const [apiError, setApiError] = useState<string | null>(null)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [activeStage, setActiveStage] = useState<AnalysisStage | null>(null)
   const [uploadProgress, setUploadProgress] = useState(0)
 
   const [serviceStatus, setServiceStatus] = useState<'checking' | 'ready' | 'offline'>('checking')
 
   useEffect(() => {
+    const incoming = location.state as AnalyzerLocationState | null
+    if (incoming?.resumeId) {
+      setResumeMode('saved')
+      setSelectedSavedResumeId(incoming.resumeId)
+      setUploadedResumeId(null)
+    }
+    if (incoming?.jobId) {
+      setJobMode('saved')
+      setSelectedSavedJobId(incoming.jobId)
+      setCreatedJobId(null)
+    }
+  }, [location.state])
+
+  useEffect(() => {
     let active = true
-    checkHealth()
+
+    checkBackendHealth()
       .then((h) => {
         if (!active) return
-        setServiceStatus(h.status === 'ok' && h.model_loaded ? 'ready' : 'checking')
+        setServiceStatus(h.status?.toUpperCase() === 'UP' ? 'ready' : 'checking')
       })
       .catch(() => {
         if (!active) return
         setServiceStatus('offline')
       })
+
+    listResumes()
+      .then((items) => {
+        if (active) setSavedResumes(items)
+      })
+      .catch(() => {
+        // Non-blocking: user can still upload a new resume
+      })
+
+    listJobDescriptions()
+      .then((items) => {
+        if (active) setSavedJobs(items)
+      })
+      .catch(() => {
+        // Non-blocking: user can still create a new job description
+      })
+
     return () => {
       active = false
     }
@@ -51,24 +121,55 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
   const validateForm = (): boolean => {
     let valid = true
 
-    if (!selectedFile) {
+    if (resumeMode === 'saved') {
+      if (!selectedSavedResumeId) {
+        setFileError('Please select a saved resume or switch to Upload New.')
+        valid = false
+      } else {
+        setFileError(null)
+      }
+    } else if (!selectedFile && !uploadedResumeId) {
       setFileError('Please upload a PDF or DOCX resume before running analysis.')
       valid = false
     } else {
       setFileError(null)
     }
 
-    const trimmedJd = jobDescription.trim()
-    if (!trimmedJd) {
-      setJdError('Please paste a job description.')
-      valid = false
-    } else if (trimmedJd.length < MIN_JOB_DESCRIPTION_CHARS) {
-      setJdError(
-        `Job description must be at least ${MIN_JOB_DESCRIPTION_CHARS} characters (currently ${trimmedJd.length}).`
-      )
-      valid = false
+    if (jobMode === 'saved') {
+      setJobTitleError(null)
+      if (!selectedSavedJobId) {
+        setJdError('Please select a saved job description or switch to Create New.')
+        valid = false
+      } else {
+        setJdError(null)
+      }
     } else {
-      setJdError(null)
+      const trimmedTitle = jobTitle.trim()
+      if (!trimmedTitle) {
+        setJobTitleError('Target job title is required.')
+        valid = false
+      } else if (trimmedTitle.length < MIN_JOB_TITLE_CHARS) {
+        setJobTitleError(`Job title must be at least ${MIN_JOB_TITLE_CHARS} characters.`)
+        valid = false
+      } else if (jobTitle.length > MAX_JOB_TITLE_CHARS) {
+        setJobTitleError(`Job title must not exceed ${MAX_JOB_TITLE_CHARS} characters.`)
+        valid = false
+      } else {
+        setJobTitleError(null)
+      }
+
+      const trimmedJd = jobDescription.trim()
+      if (!trimmedJd) {
+        setJdError('Please paste a job description.')
+        valid = false
+      } else if (trimmedJd.length < MIN_JOB_DESCRIPTION_CHARS) {
+        setJdError(
+          `Job description must be at least ${MIN_JOB_DESCRIPTION_CHARS} characters (currently ${trimmedJd.length}).`
+        )
+        valid = false
+      } else {
+        setJdError(null)
+      }
     }
 
     return valid
@@ -78,24 +179,55 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
     if (isSubmitting) return
     setApiError(null)
 
-    if (!validateForm() || !selectedFile) {
+    if (!validateForm()) {
       return
     }
 
+    const existingResumeId =
+      resumeMode === 'saved' ? selectedSavedResumeId : uploadedResumeId
+    const existingJobId =
+      jobMode === 'saved' ? selectedSavedJobId : createdJobId
+
     setIsSubmitting(true)
-    setUploadProgress(0)
+    setUploadProgress(existingResumeId ? 100 : 0)
+    setActiveStage(existingResumeId ? (existingJobId ? 'analyzing' : 'saving_job') : 'uploading')
 
     try {
-      const result = await analyzeResumeFull({
-        file: selectedFile,
-        jobDescription,
+      const analysisResponse = await runAnalysisWorkflow({
+        file: resumeMode === 'upload' ? selectedFile : null,
+        existingResumeId,
         jobTitle,
+        jobDescription,
+        existingJobId,
+        onStageChange: setActiveStage,
         onUploadProgress: setUploadProgress,
+        onResumeCreated: (resume) => {
+          setUploadedResumeId(resume.id)
+          setSavedResumes((prev) =>
+            prev.some((item) => item.id === resume.id) ? prev : [resume, ...prev]
+          )
+        },
+        onJobCreated: (job) => {
+          setCreatedJobId(job.id)
+          setSavedJobs((prev) =>
+            prev.some((item) => item.id === job.id) ? prev : [job, ...prev]
+          )
+        },
       })
 
-      onAnalysisComplete(result, selectedFile.name)
-      navigate('/results')
+      setUploadedResumeId(null)
+      setCreatedJobId(null)
+      onAnalysisComplete(analysisResponse)
+      navigate(`/results/${analysisResponse.id}`)
     } catch (err) {
+      if (err instanceof ApiClientError && err.validationErrors) {
+        if (err.validationErrors.jobTitle) {
+          setJobTitleError(err.validationErrors.jobTitle)
+        }
+        if (err.validationErrors.description) {
+          setJdError(err.validationErrors.description)
+        }
+      }
       const message =
         err instanceof Error
           ? err.message
@@ -103,6 +235,7 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
       setApiError(message)
     } finally {
       setIsSubmitting(false)
+      setActiveStage(null)
     }
   }
 
@@ -114,7 +247,7 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
             ATS Resume Analyzer
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Upload your resume and paste the target job description to calculate ATS compatibility.
+            Upload your resume and enter the target job description to calculate ATS compatibility.
           </p>
         </div>
 
@@ -130,10 +263,10 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
           <Activity className="w-3.5 h-3.5" />
           <span>
             {serviceStatus === 'ready'
-              ? 'AI Engine Connected'
+              ? 'Backend Connected'
               : serviceStatus === 'offline'
-              ? 'AI Engine Unreachable'
-              : 'Checking AI Engine...'}
+              ? 'Backend Unreachable'
+              : 'Checking Backend...'}
           </span>
         </div>
       </div>
@@ -146,7 +279,7 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
         />
       )}
 
-      {isSubmitting && <LoadingState uploadProgress={uploadProgress} />}
+      {isSubmitting && <LoadingState stage={activeStage} uploadProgress={uploadProgress} />}
 
       <form
         onSubmit={(e) => {
@@ -161,34 +294,75 @@ export default function Analyzer({ onAnalysisComplete }: AnalyzerProps) {
             selectedFile={selectedFile}
             onFileSelect={(file) => {
               setSelectedFile(file)
+              setUploadedResumeId(null)
               if (file) setFileError(null)
               setApiError(null)
             }}
             validationError={fileError}
             onValidationError={setFileError}
             disabled={isSubmitting}
+            mode={resumeMode}
+            onModeChange={(nextMode) => {
+              setResumeMode(nextMode)
+              setUploadedResumeId(null)
+              setFileError(null)
+              setApiError(null)
+            }}
+            savedResumes={savedResumes}
+            selectedSavedResumeId={selectedSavedResumeId}
+            onSelectSavedResume={(id) => {
+              setSelectedSavedResumeId(id || null)
+              setFileError(null)
+              setApiError(null)
+            }}
+            persistedResumeId={resumeMode === 'upload' ? uploadedResumeId : null}
           />
 
           <JobDescriptionInput
             jobTitle={jobTitle}
-            onJobTitleChange={setJobTitle}
+            onJobTitleChange={(val) => {
+              setJobTitle(val)
+              setCreatedJobId(null)
+              if (val.trim().length >= MIN_JOB_TITLE_CHARS && val.length <= MAX_JOB_TITLE_CHARS) {
+                setJobTitleError(null)
+              }
+              setApiError(null)
+            }}
             jobDescription={jobDescription}
             onJobDescriptionChange={(val) => {
               setJobDescription(val)
+              setCreatedJobId(null)
               if (val.trim().length >= MIN_JOB_DESCRIPTION_CHARS) {
                 setJdError(null)
               }
               setApiError(null)
             }}
+            jobTitleError={jobTitleError}
             validationError={jdError}
             disabled={isSubmitting}
+            mode={jobMode}
+            onModeChange={(nextMode) => {
+              setJobMode(nextMode)
+              setCreatedJobId(null)
+              setJobTitleError(null)
+              setJdError(null)
+              setApiError(null)
+            }}
+            savedJobs={savedJobs}
+            selectedSavedJobId={selectedSavedJobId}
+            onSelectSavedJob={(id) => {
+              setSelectedSavedJobId(id || null)
+              setJdError(null)
+              setApiError(null)
+            }}
+            persistedJobId={jobMode === 'create' ? createdJobId : null}
           />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <p className="text-xs text-slate-500">
-            Submits directly to <code className="font-mono text-slate-700">POST /api/v1/analyze/full</code>.
-            Your file is processed in memory and not stored.
+            Saves your resume and job description to your account and runs ATS &amp; semantic analysis
+            through the Spring Boot backend.
           </p>
           <button
             type="submit"

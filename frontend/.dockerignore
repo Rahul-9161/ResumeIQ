@@ -1,0 +1,10 @@
+.git
+node_modules/
+dist/
+.vite/
+test-results/
+playwright-report/
+e2e/
+.env
+.env.*
+*.log

@@ -1,7 +1,16 @@
 """Application configuration using pydantic-settings."""
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_WEAK_API_KEYS = {
+    "",
+    "internal-dev-key",
+    "your-internal-api-key",
+    "changeme",
+    "secret",
+    "dev-key",
+}
 
 
 class Settings(BaseSettings):
@@ -18,6 +27,8 @@ class Settings(BaseSettings):
 
     # ML Models
     MODEL_NAME: str = "all-MiniLM-L6-v2"
+    MODEL_BACKEND: str = "onnx"  # "onnx" | "auto" | "pytorch"
+    ONNX_MODEL_DIR: str = ""
     EMBEDDING_DIMENSION: int = 384
 
     # Gemini
@@ -41,6 +52,17 @@ class Settings(BaseSettings):
     # synchronous work (PDF extraction, NLP inference, ATS scoring).
     EXECUTOR_MAX_WORKERS: int = 4
 
+    @field_validator("MODEL_BACKEND")
+    @classmethod
+    def validate_model_backend(cls, v: str) -> str:
+        valid_backends = {"onnx", "pytorch", "auto"}
+        lower = v.strip().lower()
+        if lower not in valid_backends:
+            raise ValueError(
+                f"Invalid MODEL_BACKEND '{v}'. Must be one of {sorted(valid_backends)}"
+            )
+        return lower
+
     @field_validator("LOG_LEVEL")
     @classmethod
     def validate_log_level(cls, v: str) -> str:
@@ -63,6 +85,21 @@ class Settings(BaseSettings):
         if not v or not v.strip():
             raise ValueError("ALLOWED_ORIGINS cannot be empty.")
         return v.strip()
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        env = self.ENVIRONMENT.strip().lower()
+        if env in {"prod", "production"}:
+            key = self.AI_SERVICE_API_KEY.strip()
+            if key.lower() in _WEAK_API_KEYS or len(key) < 16:
+                raise ValueError(
+                    "In production mode, AI_SERVICE_API_KEY must be an explicit secret of at least 16 characters."
+                )
+            if "*" in self.allowed_origins_list:
+                raise ValueError(
+                    "In production mode, ALLOWED_ORIGINS must not contain '*'."
+                )
+        return self
 
     @property
     def allowed_origins_list(self) -> list[str]:
