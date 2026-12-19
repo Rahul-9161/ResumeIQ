@@ -481,4 +481,36 @@ Responsibilities:
         assert data["semantic_score"] == 64.5
         assert data["overall_score"] == expected_overall
 
+        # Phase 4 fresher-aware evaluation + recommendation quality assertions:
+        # 1. Section score does not penalize Aarav's fresher profile for missing Experience/Objective
+        assert data["ats_score"]["section_score"] == 100
+        joined_recs = " ".join(data["recommendations"])
+        assert "Objective" not in joined_recs
+        # 2. Generic prose words never appear in keyword recommendations
+        for filler in ("enthusiastic", "develop", "maintain", "integrate"):
+            assert filler not in joined_recs.lower()
 
+        # Experienced JD mentioning incidental intern mentoring evaluates Experience properly
+        senior_jd = (
+            "Job Title: Senior Python Engineer\n"
+            "Required Technical Skills:\n"
+            "- Senior Engineer with 5+ years experience; mentor a summer intern.\n"
+            "- Python, FastAPI, PostgreSQL, SQL, Git, Grafana, Prometheus\n"
+        )
+        with (
+            patch("app.services.document_extractor.PdfExtractor.extract", return_value=aarav_resume),
+            patch("app.services.semantic_matcher.SemanticMatcher.similarity", return_value=0.645),
+        ):
+            resp_sr = client.post(
+                "/api/v1/analyze/full",
+                headers=HEADERS,
+                files={"file": ("aarav.pdf", _make_pdf_bytes(), "application/pdf")},
+                data={"job_description": senior_jd},
+            )
+        assert resp_sr.status_code == status.HTTP_200_OK
+        sr_data = resp_sr.json()
+        assert sr_data["ats_score"]["section_score"] == 80
+        sr_recs = " ".join(sr_data["recommendations"])
+        assert "Experience" in sr_recs
+        assert "Objective" not in sr_recs
+        assert "Grafana" in sr_recs or "Prometheus" in sr_recs

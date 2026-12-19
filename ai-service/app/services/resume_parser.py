@@ -579,6 +579,7 @@ class ResumeParser:
                     len(stripped) <= 60
                     and re.match(r"^[A-Z]", stripped) is not None
                     and not stripped.endswith((".", ";"))
+                    and not re.match(r"^Technologies\s*:", stripped, re.IGNORECASE)
                     and not prev_unfinished
                     and (
                         followed_by_bullet_or_url

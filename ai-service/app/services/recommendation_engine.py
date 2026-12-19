@@ -12,7 +12,7 @@ import logging
 
 from app.schemas.analyze import AtsScoreDetail, PreferredSkillsDetail, SkillGapDetail
 from app.schemas.parse import JobParseResponse, ResumeParseResponse
-from app.services.ats_scorer import SECTION_HEADERS, AtsScorer
+from app.services.ats_scorer import AtsScorer
 
 logger = logging.getLogger(__name__)
 
@@ -88,12 +88,11 @@ class RecommendationEngine:
                 f"concise bullet points (at least 5–10 bullets across sections) for better ATS readability."
             )
 
-        # 5. Missing standard resume sections
-        if ats_score.section_score < 80:
-            detected_sections = AtsScorer.detected_standard_sections(resume.raw_text)
-            missing_sections = [
-                h.title() for h in SECTION_HEADERS if h not in detected_sections
-            ]
+        # 5. Missing standard resume sections (fresher-aware & unified Summary/Objective)
+        if ats_score.section_score < 100:
+            _, missing_sections = AtsScorer.evaluate_sections(
+                resume.raw_text, job_text
+            )
             if missing_sections:
                 recommendations.append(
                     f"Consider adding clear section headings for missing standard sections: "

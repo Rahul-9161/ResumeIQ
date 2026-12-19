@@ -519,7 +519,35 @@ Invoice Automation System
         ]
         assert "PostgreSQL" in result.projects[0].technologies
         assert "ONNX" in result.projects[0].technologies or "FastAPI" in result.projects[0].technologies
+    def test_numbered_projects_with_technologies_lines(self):
+        resume = """Aarav Sharma
 
+PROJECTS
+
+1. Smart Job Portal
+Technologies: Java, Spring Boot, MySQL, React.js, JWT
+- Developed a job portal with authentication.
+
+2. Online Banking Management System
+Technologies: Java, Spring Boot, MySQL, Spring Security
+- Implemented secure banking transactions.
+
+3. Employee Management System
+Technologies: Java, Hibernate, Spring Boot, PostgreSQL
+- Built employee management features.
+"""
+        result = ResumeParser.parse(resume)
+
+        assert len(result.projects) == 3
+        assert [p.name for p in result.projects] == [
+            "1. Smart Job Portal",
+            "2. Online Banking Management System",
+            "3. Employee Management System",
+        ]
+
+        assert "React" in result.projects[0].technologies
+        assert "Spring Security" in result.projects[1].technologies
+        assert "Hibernate" in result.projects[2].technologies
     def test_synthetic_aarav_sharma_resume_pipeline(self):
         raw_pdf_text = """Aarav Sharma
 aarav.sharma@example.com | +91-9876543210

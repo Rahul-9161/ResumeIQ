@@ -224,4 +224,21 @@ class TestPhase3SkillExtractionPrecision:
             "FastAPI",
         ]
 
-
+    def test_existing_extract_skills_preserves_compounds_and_s3(self):
+        # Ensure skill extraction remains backward compatible in Phase 4
+        extracted = extract_skills(
+            "Spring Boot, Machine Learning, GitHub Actions, REST API, CI/CD, C++, C#, .NET, Node.js, AWS S3"
+        )
+        assert {
+            ".NET",
+            "AWS",
+            "C#",
+            "C++",
+            "CI/CD",
+            "GitHub Actions",
+            "Machine Learning",
+            "Node.js",
+            "REST API",
+            "S3",
+            "Spring Boot",
+        }.issubset(set(extracted))
